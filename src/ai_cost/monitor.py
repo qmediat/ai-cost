@@ -17,6 +17,7 @@ from .models import (
 )
 from .ops import ReportRequest, build_report, provider_outside
 from .output import Emit, append_json_line
+from .render import plain
 from .timeutil import iso, now, parse_cli_ts
 
 
@@ -96,7 +97,7 @@ def _monitor_entry(report: Report) -> MonitorEntry:
 
 def _append_history(path: Path, entry: Any) -> None:
     """One JSON line per monitor run; a state directory that cannot be written is a ``ToolError``, not a traceback."""
-    append_json_line(path, entry.__dict__)
+    append_json_line(path, plain(entry))
 
 
 def monitor(
@@ -116,7 +117,7 @@ def monitor(
     month_total = month_to_date(paths, config, book, month_end) if config.budgets.monthly_usd else 0.0
     hours = report.window.hours()
     breaches = _breaches(config, entry, month_total, hours / 24.0 if hours else 1.0)
-    emit(json.dumps(entry.__dict__))
+    emit(json.dumps(plain(entry)))
     for breach in breaches:
         emit("BUDGET BREACH: " + breach)
     return 3 if breaches else 0

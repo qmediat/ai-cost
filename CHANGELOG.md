@@ -5,6 +5,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [2.13.2] - 2026-12-08
+
+### Fixed
+
+- Amounts and every other computed fraction (percentages, hours) in every JSON output (`report --format json`, the
+  daily `index.json` and `global.json`, `monitor` and its history, `reconcile.jsonl`, `price --format json`) are numbers
+  of at most nine decimals, half-even, as the usage report states amounts: no more `"api_usd": 17.361805999999998`, and
+  no `-0.0`. The prices read from the price files are written as they are. Each number is rounded on its own, so a
+  documented sum of parts holds to within one unit of the ninth decimal per part; a figure a caller supplies that
+  reaches a JSON output (`rows[].cost_reported`, `price --cost`, `reconcile --usd`, `prices check`) is rounded too (the
+  usage log is never rewritten). The rounding runs in its own decimal context, so the precision and traps of an
+  application that embeds ai-cost do not reach it, and a float subclass or float-mixin enum is written as its value.
+  `reconcile` decides the tolerance on the same nine-decimal amounts it stores, so `doctor` reads back the verdict the
+  run gave.
+
 ## [2.13.1] - 2026-12-08
 
 ### Added

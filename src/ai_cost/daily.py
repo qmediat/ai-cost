@@ -246,7 +246,8 @@ def _share_plans(built: list[_Built]) -> None:
     """Split each plan's day share between the projects by their API-equivalent cost of the plan's provider.
 
     ADR-0003's policy, applied across the day's projects so their files sum to the global share instead of each
-    repeating it (DeepSeek, PR #90 r1). A provider no project used keeps its share in the global report only.
+    repeating it (DeepSeek, PR #90 r1): to within one unit of the ninth decimal per file, each number being rounded
+    on its own. A provider no project used keeps its share in the global report only.
     """
     weights = [_api_by_provider(item.report) for item in built]
     totals: dict[str, float] = {}

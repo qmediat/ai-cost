@@ -153,7 +153,7 @@ def test_per_project_files_split_the_plan_shares_by_api_equivalent(tmp_path: Pat
     whole = next(s for s in overall["real"]["subscriptions"] if s["provider"] == "anthropic")["usd"]
     shares = sorted(s["usd"] for s in plan.values())
     assert (
-        abs(sum(shares) - whole) < 1e-9 and abs(shares[1] / shares[0] - 3.0) < 1e-6
+        abs(sum(shares) - whole) < 2e-9 and abs(shares[1] / shares[0] - 3.0) < 1e-6
     ), "split 1:3 by API-equivalent, summing to the day's share"
     unused = [s for r in by_name.values() for s in r["real"]["subscriptions"] if s["provider"] == "openai"]
     assert unused and all(

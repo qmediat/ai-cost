@@ -5,10 +5,11 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import json
+import math
 import re
 from collections.abc import Callable, Sequence
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Context, Decimal
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -547,9 +548,32 @@ def render_text(report: Report) -> str:
     return re.sub(r"^\|", "", text, flags=re.M).replace(" | ", "  ").replace("|", "")
 
 
+# the precision a usage report states: every computed fraction leaves a JSON output at nine decimals
+_AMOUNT_STEP = Decimal((0, (1,), -STATED_PLACES))  # built without a context: the host's never reaches it
+# its own context, so a host application's precision and traps never reach the rounding
+_AMOUNT_CONTEXT = Context(prec=34, rounding=ROUND_HALF_EVEN, traps=[])
+# beyond it a float has no decimals left to round, and the quantize would overflow its context
+_AMOUNT_LIMIT = 1e15
+
+
+def amount_float(value: float) -> float:
+    """A computed number as a JSON number of nine decimals, half-even: no ``17.361805999999998`` in a file.
+
+    An int (``sum`` of nothing is ``0``) and a float subclass are read as the plain float they hold; a result that
+    rounds to zero is ``0.0``, never ``-0.0``. NaN and the infinities are left as they are: they are no amount, and
+    rounding must not hide them.
+    """
+    number = float(value)
+    if not math.isfinite(number) or abs(number) >= _AMOUNT_LIMIT:
+        return number
+    rounded = float(Decimal(repr(number)).quantize(_AMOUNT_STEP, context=_AMOUNT_CONTEXT))
+    return rounded if rounded else 0.0
+
+
 _SCALAR_CONVERTERS: list[tuple[type, Callable[[Any], Any]]] = [
     (Decimal, lambda v: format(v, "f")),  # an amount of a usage report, exact as text
-    (Enum, lambda v: v.value),
+    (Enum, lambda v: v.value),  # before float: a float-mixin enum is written as its value
+    (float, amount_float),
     (datetime, lambda v: v.isoformat()),
     (date, lambda v: v.isoformat()),
 ]

@@ -20,7 +20,7 @@ from .groups import UNTRACKED_LABEL
 from .models import Billing, RowKind, Tokens, UsageRow, client_outside
 from .ops import ReportRequest, build_report
 from .output import Emit, append_json_line
-from .render import plain
+from .render import amount_float, plain
 from .timeutil import iso, now
 
 HISTORY = "reconcile.jsonl"
@@ -120,11 +120,11 @@ def reconcile(
         window=report.window_iso,
         hours=report.window.hours(),
         rows=len(api_rows),
-        local_usd=sum(line.usd for line in lines),
+        local_usd=amount_float(sum(line.usd for line in lines)),  # as stored: the read-back must agree
         local_tokens=sum(billed_tokens(row.tokens) for row in api_rows),
-        reported_usd=reported.usd,
+        reported_usd=amount_float(reported.usd),
         reported_tokens=reported.tokens,
-        tolerance_pct=config.reconcile_tolerance_pct,
+        tolerance_pct=amount_float(config.reconcile_tolerance_pct),  # as stored, like the amounts it judges
         checked_at=iso(now()),
         unknown_billing=sum(row.billing is Billing.UNKNOWN for row in rows),
         outside_scope=sum(

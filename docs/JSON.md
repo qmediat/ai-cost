@@ -2,12 +2,19 @@
 
 An app reads the same JSON from `ai_cost.api.Engine.report_json` or `ai-cost --instance DIR report --format json`
 ([EMBED.md](EMBED.md)). Within one major version a field here is never renamed or removed; fields may be added.
+Every computed number with a fraction (an amount such as `*_usd` or `usd`, a percentage, `window_hours`) is a JSON
+number of at most nine decimals, half-even, in every JSON the tool writes (the report, the daily `index.json` and
+`global.json`, `monitor`, `reconcile.jsonl`, `price`). Each number is rounded on its own, so a documented sum of parts
+(the payments of a model against the real group's cash, the lines against `total_usd`, the per-project daily files
+against the global share) holds to within one unit of the ninth decimal per part. A figure a caller supplies that
+reaches a JSON output (`rows[].cost_reported` with `--detail`, `price --cost`, `reconcile --usd`, `prices check`) is
+rounded the same way; the usage log itself is never rewritten.
 
 Top level: `version`, `generated_at`, `window` (`{start, end}`), `window_iso` (`[start, end]`), `window_hours`,
 `row_count`, `where` (only in a report filtered by `--where`: the filter), `sources`, `warnings`, `skipped` (`[{source, path, reason}]`), `prices_checked_at`, `real`
 (`subscriptions[]` — a share the usage report states has `attribution` `invoice`, `seats` 0 and its user-months in
 `note` —, `usage[]`, `cash_usd`, `subscription_usd`, `total_usd`, `unknown_billing`, `unknown_by_provider`, `unfigured_ledger`), `api` (`lines[]`,
-`total_usd`), `models[]` (with the API group: one per model — `provider`, `model`, `records`, `model_calls`, `tokens`, `api_usd`, `paid_usd`, `payments[]` with `paid` (`plan`, `metered beyond the plan`, `API key`, `billed`, `untracked`, `settled on another row`, `unknown`), `evidence` (`list price`, `reported`, `ledger`, `usage report`, `provider report`, `no amount`), `usd`, `rows` and `text` (the table's cell); the payments sum to the real group's cash on the model), `vendor` (when items exist), `attribution` (with `--attribute`, or `--by LABEL` — one line per value of the label, then `(no LABEL)`, a value spelled like that in quotes; `heading` says what the lines are split by: `lines[]`, each with its `models[]` — `provider`, `model`, `calls`, `model_calls`, `tokens`,
+`total_usd`), `models[]` (with the API group: one per model — `provider`, `model`, `records`, `model_calls`, `tokens`, `api_usd`, `paid_usd`, `payments[]` with `paid` (`plan`, `metered beyond the plan`, `API key`, `billed`, `untracked`, `settled on another row`, `unknown`), `evidence` (`list price`, `reported`, `ledger`, `usage report`, `provider report`, `no amount`), `usd`, `rows` and `text` (the table's cell); the payments sum to the real group's cash on the model, to within one unit of the ninth decimal per payment), `vendor` (when items exist), `attribution` (with `--attribute`, or `--by LABEL` — one line per value of the label, then `(no LABEL)`, a value spelled like that in quotes; `heading` says what the lines are split by: `lines[]`, each with its `models[]` — `provider`, `model`, `calls`, `model_calls`, `tokens`,
 `api_usd`, `cash_usd`, `notes`, `payments[]`; one per model the label's rows name, the largest list price first; cash is
 what the real group counts on that model's own rows — a ledger's settlement included, 0 under a plan —, `notes` name the
 billing rules that counted it (`api-key (ledger)`, `plan`, …) and `payments[]` split that cash as the per-model table
