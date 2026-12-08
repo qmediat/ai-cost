@@ -1,19 +1,12 @@
 ---
 name: ai-cost
 description: >-
-  Price a block of AI-assisted work three ways with the `ai-cost` CLI: REAL (what you paid — subscriptions prorated
-  to the window + pay-per-token API keys, list prices, no promos), API-ONLY (what the same tokens would cost on
-  pay-per-use APIs as if no subscription existed, GitHub Copilot credits and Actions minutes included) and VENDOR
-  (what an outside firm would quote for the same scope — effort bands × junior / mid / senior staffing with
-  different rates and speeds, packaged with an integration allowance). Reads Claude Code transcripts, Codex CLI
-  rollouts, Gemini CLI sessions, Grok Build CLI sessions, whatever a plugin adds, and optionally GitHub via gh; every
-  row placed by the working directory its CLI ran in, so `--project DIR` scopes every source. Price registry with
-  source URLs, drift check (`prices check/update`), `doctor`, `monitor` with budgets, `daily` reports per project
-  (scheduled), `reconcile` against a provider's console figure, offline `selftest`. TRIGGERS: "/ai-cost", "what did
-  this cost", "token cost", "how much did the AI work cost", "koszt tokenów", "koszt AI", "ile kosztowała ta praca",
-  "koszt per projekt", "cost per project", "what did yesterday cost", "raport dzienny kosztów", "api vs
-  subscription", "AI budget", "does it match the console", "are the model prices current", "vendor quote for this
-  scope".
+  "/ai-cost", "what did this cost", "token cost", "how much did the AI work cost", "koszt tokenów", "koszt AI", "ile
+  kosztowała ta praca", "koszt per projekt", "cost per project", "what did yesterday cost", "raport dzienny kosztów",
+  "api vs subscription", "AI budget", "does it match the console", "are the model prices current", "vendor quote for
+  this scope" — price AI-assisted work with the `ai-cost` CLI three ways (real cash, API-equivalent, an outside
+  vendor's quote) from the Claude, Codex, Gemini and Grok session records, per project and globally; registry, doctor,
+  daily reports, reconcile.
 ---
 
 # /ai-cost — what the AI work cost (real · API-only · vendor)

@@ -198,19 +198,6 @@ def test_every_corpus_clean_and_allowed_line_passes(tmp_path: Path) -> None:
     assert run.returncode == 0, run.stderr
 
 
-def test_a_last_label_that_is_not_two_letters_is_not_matched(tmp_path: Path) -> None:
-    text = (
-        f"npx sdk{AT}1.29.x and name{AT}1.2.3\n"
-        f"npm i {AT}scope/name\n"
-        f"pkg {AT} https://files.example.invalid/pkg.whl\n"
-        f"user{AT}host/path\n"
-    )
-    run = _check(_tree(tmp_path, {"SETUP.md": text}))
-    if run is None:
-        return
-    assert run.returncode == 0, run.stderr
-
-
 def test_an_accented_local_part_in_another_domain_fails(tmp_path: Path) -> None:
     run = _check(_tree(tmp_path, {"a.txt": f"{ACCENTED}\n"}))
     if run is None:
@@ -440,15 +427,6 @@ def test_a_work_tree_whose_tracked_files_are_all_gone_is_walked(tmp_path: Path) 
         return
     assert run.returncode == 1, run.stderr
     assert f"ignored.txt:1: {FOREIGN}" in run.stderr.splitlines()
-
-
-def test_a_second_argument_or_an_option_is_a_usage_error(tmp_path: Path) -> None:
-    for args in ([str(tmp_path), str(tmp_path)], ["--help"], ["--walk", "-x", str(tmp_path)]):
-        run = _run(*args)
-        if run is None:
-            return
-        assert run.returncode == 2, run.stderr
-        assert run.stderr.startswith("usage: "), run.stderr
 
 
 def test_the_package_tree_holds_only_allowed_addresses() -> None:

@@ -204,6 +204,7 @@ Every exit code and what to do about it: [COMMANDS.md](COMMANDS.md#exit-codes-an
 | `providers.X.billing = subscription but no subscription covers X` in a report header | plan rows would cost nothing | add the plan with `covers: ["X"]`, or set the rule to `api` |
 | `!!  prices checked_at … days ago` | the drift check has not run for a while | `ai-cost prices check`; `install --schedule 3` |
 | `!!  X/model price valid until … — expired: NO next block` | a dated price ran out | `prices update`, or edit your `prices.json` |
+| `ok  X/model price valid until … — superseded by the block from <date>` | a dated price whose next block is in force; the old block stays to price the days before | nothing |
 | `!!  daily reports: … is not a daily index` | a torn `index.json` | re-run `ai-cost daily --date <that day>` |
 | `!!  last reconcile: … not a reconciliation` | a torn last line in `reconcile.jsonl` | delete that line, or re-run `reconcile` |
 | `!!  state dir … is not writable` | the state directory can be neither written nor created (`ok … (created on the first write)` when it does not exist yet) | `AI_COST_STATE_DIR`, or fix permissions |

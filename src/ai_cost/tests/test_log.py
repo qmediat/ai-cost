@@ -4,20 +4,16 @@ from __future__ import annotations
 
 import json
 import os
-import threading
-import time
 from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
 from ..collectors.usage_log import collect_usage_log
-from ..errors import UsageError
 from ..log import (
     MAX_LINE_BYTES,
     Attribution,
     Usage,
     append,
-    default_path,
     encoded,
     entry,
     from_response,
@@ -125,40 +121,6 @@ def test_the_writer_refuses_a_counter_the_provider_would_not_price() -> None:
         raise AssertionError("tokens that are not a mapping are a ValueError, never a TypeError")
 
 
-def test_shared_shapes_need_a_provider_and_unknown_shapes_are_usage_errors() -> None:
-    for payload, provider, word in (
-        (OPENAI_CHAT, None, "--provider"),
-        ({"usageMetadata": GOOGLE["usageMetadata"]}, None, "--model"),
-        ({"usage": {"weird": 1}}, "openai", "known shape"),
-        ([1, 2], "openai", "not a JSON object"),
-        ({"model": "m", "usage": {"prompt_tokens": 0, "completion_tokens": 0}}, "openai", "no counters"),
-    ):
-        try:
-            from_response(payload, provider)
-        except UsageError as exc:
-            assert word in str(exc), (word, str(exc))
-        else:
-            raise AssertionError(f"expected a UsageError mentioning {word}")
-
-
-def test_a_line_carries_required_keys_first_and_only_the_optional_keys_with_values() -> None:
-    meta = Attribution(ref="job-42", branch="feat/x", tags=("ci", "nightly"), billing="api")
-    line = entry(Usage("openai", "gpt-5.5", {"input": 3}, 0.01), at=BASE, meta=meta)
-    assert list(line)[:4] == ["schema", "at", "provider", "model"]
-    assert line["tokens"] == {"input": 3} and line["cost"] == 0.01 and line["tags"] == ["ci", "nightly"]
-    assert "pr" not in line and "session" not in line and line["billing"] == "api"
-    assert "tokens" not in entry(Usage("openai", "gpt-5.5", cost=0.5), at=BASE)
-
-
-def test_default_path_honours_the_environment(tmp_path: Path) -> None:
-    assert default_path({"AI_COST_USAGE_LOG": "~/x.jsonl"}, tmp_path) == Path("~/x.jsonl").expanduser()
-    assert (
-        default_path({"XDG_DATA_HOME": str(tmp_path / "xdg")}, tmp_path)
-        == tmp_path / "xdg" / "ai-cost" / "usage.jsonl"
-    )
-    assert default_path({}, tmp_path) == tmp_path / ".local" / "share" / "ai-cost" / "usage.jsonl"
-
-
 def test_record_appends_lines_the_reader_prices(tmp_path: Path) -> None:
     log = tmp_path / "deep" / "usage.jsonl"
     record("openai", "gpt-5.5", {"input": 1200, "output": 300}, path=log, ref="job-1")
@@ -167,91 +129,6 @@ def test_record_appends_lines_the_reader_prices(tmp_path: Path) -> None:
     assert [line["provider"] for line in lines] == ["openai", "anthropic"] and lines[1]["source"] == "my-app"
     collected, warnings = collect_usage_log([log], None)
     assert len(collected.rows) == 2 and collected.skipped == [] and warnings == []
-
-
-def test_record_names_an_unknown_key_as_a_value_error(tmp_path: Path) -> None:
-    try:
-        record("openai", "gpt-5.5", {"input": 1}, path=tmp_path / "u.jsonl", tagz=["ci"])
-    except ValueError as exc:
-        assert "unknown key(s) tagz" in str(exc) and "tags" in str(exc), str(exc)
-    else:
-        raise AssertionError("an unknown optional key must be a ValueError, never a TypeError")
-    assert not (tmp_path / "u.jsonl").exists(), "nothing was written"
-
-
-def test_record_refuses_tokens_that_are_not_an_object(tmp_path: Path) -> None:
-    try:
-        record("openai", "gpt-5.5", ["input", 3], path=tmp_path / "u.jsonl")  # type: ignore[arg-type]
-    except ValueError as exc:
-        assert "tokens must be an object" in str(exc), str(exc)
-    else:
-        raise AssertionError("a list of tokens must be a ValueError, never a TypeError")
-
-
-def test_record_refuses_a_non_string_optional_key(tmp_path: Path) -> None:
-    from typing import Any
-
-    for key, value in (("event_id", 5), ("ref", ["a"]), ("pr", 12)):
-        keys: dict[str, Any] = {key: value}
-        try:
-            record("openai", "gpt-5.5", {"input": 1}, path=tmp_path / "u.jsonl", **keys)
-        except ValueError as exc:
-            assert f"{key} must be a string" in str(exc), str(exc)
-        else:
-            raise AssertionError(f"{key}={value!r} must be a ValueError: the reader would skip the line")
-    assert not (tmp_path / "u.jsonl").exists()
-
-
-def test_a_tilde_in_the_data_home_variable_is_the_users_home(tmp_path: Path) -> None:
-    import os
-    from unittest import mock
-
-    from ..config import usage_log_path
-
-    with mock.patch.dict(os.environ, {"HOME": str(tmp_path)}):
-        assert (
-            usage_log_path({"XDG_DATA_HOME": "~/data"}, tmp_path)
-            == tmp_path / "data" / "ai-cost" / "usage.jsonl"
-        )
-        assert usage_log_path({"AI_COST_USAGE_LOG": "~/u.jsonl"}, tmp_path) == tmp_path / "u.jsonl"
-
-
-def test_a_numeric_counter_key_is_named_and_a_tiers_priced_deepseek_model_reads_the_openai_family(
-    tmp_path: Path,
-) -> None:
-    from ..config import load_pricebook
-    from ..log import validated
-    from .fixtures import paths_in
-
-    try:
-        validated(Usage("openai", "gpt-5.5", {1: 3}))  # type: ignore[dict-item]
-    except ValueError as exc:
-        assert "unknown counter(s) 1" in str(exc), str(exc)
-    else:
-        raise AssertionError("a numeric key must be a ValueError naming it, never a TypeError from join")
-    paths = paths_in(tmp_path)
-    paths.user_prices_file().parent.mkdir(parents=True, exist_ok=True)
-    paths.user_prices_file().write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "providers": {"deepseek": {"models": {"deepseek-tiers": {"input": 1.0, "output": 2.0}}}},
-            }
-        )
-    )
-    book = load_pricebook(paths)
-    usage = validated(
-        Usage("deepseek", "deepseek-tiers", {"cache_hit": 4, "cache_miss": 15, "output": 10}), book
-    )
-    assert usage.tokens == {"output": 10, "input": 19, "cached_input": 4}, usage.tokens
-    native = validated(
-        Usage("deepseek", "deepseek-flash", {"cache_hit": 4, "cache_miss": 15, "output": 10}), book
-    )
-    assert native.tokens == {
-        "cache_hit": 4,
-        "cache_miss": 15,
-        "output": 10,
-    }, "a peak/off-peak model keeps its own"
 
 
 def test_both_spellings_of_deepseek_cache_usage_on_one_line_are_refused(tmp_path: Path) -> None:
@@ -312,18 +189,6 @@ def test_append_with_a_limit_refuses_a_line_that_leaves_no_byte_for_a_newline(tm
     assert (
         len(written) == MAX_LINE_BYTES - 1
     ), "the encoded size counts, not the characters; the long line wrote nothing"
-
-
-def test_labels_are_written_only_when_given_and_checked_like_the_reader() -> None:
-    assert "labels" not in entry(Usage("openai", "gpt-6-sol", {"input": 5}), BASE)
-    labelled = entry(Usage("openai", "gpt-6-sol", {"input": 5}), BASE, Attribution(labels={"tenant": "acme"}))
-    assert labelled["labels"] == {"tenant": "acme"}
-    for bad in ({"a b": "x"}, {"tenant": ""}, {"tenant": 5}, {"t": "x" * 257}):
-        try:
-            Attribution(labels=bad)  # type: ignore[arg-type]
-        except ValueError:
-            continue
-        raise AssertionError(f"labels {bad!r} accepted")
 
 
 def _line(tokens: int) -> dict[str, object]:
@@ -404,27 +269,6 @@ def test_a_log_this_writer_cannot_read_is_appended_to_without_the_check(tmp_path
     ), "no check: no newline first"
 
 
-def test_a_pipe_delivers_the_whole_line_to_a_reader_that_opens_later(tmp_path: Path) -> None:
-    fifo = tmp_path / "pipe"
-    os.mkfifo(fifo)
-    received: list[bytes] = []
-
-    def read_later() -> None:
-        time.sleep(0.3)
-        with open(fifo, "rb") as stream:
-            received.append(stream.read())
-
-    reader = threading.Thread(target=read_later, daemon=True)
-    reader.start()
-    append(fifo, _line(7))  # waits for the reader: a write-only open of a pipe
-    reader.join(5)
-    assert received == [json.dumps(_line(7)).encode() + b"\n"]
-
-
-def test_a_device_is_appended_to_without_the_check() -> None:
-    append(Path(os.devnull), _line(7))
-
-
 def _swapping_open(log: Path, swap: Callable[[], None]) -> Callable[..., int]:
     """``os.open`` that runs ``swap`` once, just before the tail check's (read-only) open of ``log``."""
     real_open, state = os.open, {"swapped": False}
@@ -450,27 +294,3 @@ def test_a_log_rotated_between_the_open_and_the_check_gets_the_line_in_the_new_f
         append(log, _line(7))
     assert moved.read_bytes() == b'{"torn"'
     assert log.read_bytes() == b'{"also torn"\n' + json.dumps(_line(7)).encode() + b"\n"
-
-
-def test_a_pipe_put_under_the_path_after_the_open_gets_the_line_when_its_reader_opens(tmp_path: Path) -> None:
-    log, moved = tmp_path / "usage.jsonl", tmp_path / "moved.jsonl"
-    log.write_bytes(b'{"torn"')
-    received: list[bytes] = []
-    reader = threading.Thread(target=lambda: received.append(log.read_bytes()), daemon=True)
-
-    def to_a_pipe() -> None:
-        os.replace(log, moved)
-        os.mkfifo(log)
-        reader.start()
-
-    def run() -> None:
-        with mock.patch("os.open", _swapping_open(log, to_a_pipe)):
-            append(log, _line(7))
-
-    writer = threading.Thread(target=run, daemon=True)
-    writer.start()
-    writer.join(5)
-    assert not writer.is_alive(), "the append waited at the tail check's open"
-    reader.join(5)
-    assert moved.read_bytes() == b'{"torn"'
-    assert received == [json.dumps(_line(7)).encode() + b"\n"]

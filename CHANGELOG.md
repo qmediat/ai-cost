@@ -5,6 +5,26 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [2.13.1] - 2026-12-08
+
+### Added
+
+- `gemini-4-neon` (Gemini 4 Neon, GA 2026-11-18) is priced: $3.00 / $15.00 per 1M input / output tokens, cached input
+  $0.15, flat (https://aistudio.google.com/docs/pricing, read 2026-12-08). Until now its rows were unpriced. The
+  Google notes also say that `gemini-4-argon` is served by `gemini-4-carbon` from 2026-12-15, at the $4 / $20 its own
+  row already carries.
+
+### Changed
+
+- `doctor` no longer reports a dated price row as a problem once its `next` block is in force: the line reads
+  `price valid until <date> — superseded by the block from <date>` and is information (the expired block stays, it
+  prices the days before the switch). A row that has expired with no `next` block in force is still a problem.
+- Google's price registry read on 2026-12-01 (`checked_at`) against https://aistudio.google.com/docs/pricing:
+  `gemini-4-argon` and `gemini-4-carbon` $4 / $20 (cached 0.20) and `gemini-3.8-flash` $0.75 / $3.75 (cached 0.075,
+  $1.50 / $7.50 from 2027-01-01) match their `next` blocks. The `next` blocks of `gemini-2.5-pro` (routed to
+  `gemini-3.8-flash`) and `gemini-2.5-flash` (routed to `gemini-3.5-flash-lite`, $0.30 / $2.50) come from
+  https://aistudio.google.com/docs/deprecations: the pricing page does not list the two retired ids.
+
 ## [2.13.0] - 2026-11-19
 
 ### Added

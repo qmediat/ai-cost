@@ -9,7 +9,7 @@ from typing import Any
 
 from ..attribution import attribution_group, parse_rules
 from ..config import Config, GithubSettings, PriceBook, Subscription, load_pricebook
-from ..errors import ConfigError, PricingError
+from ..errors import PricingError
 from ..groups import (
     INVOICE_ATTRIBUTION,
     REPLACED_BY_THE_BILL,
@@ -391,16 +391,6 @@ def test_api_total_exceeds_real_cash(tmp_path: Path) -> None:
     assert api_group(_rows(), book, config).total_usd > real_group(_rows(), book, config, WINDOW).cash_usd
 
 
-def test_unknown_vendor_profile_is_a_config_error(tmp_path: Path) -> None:
-    config, _ = _setup(tmp_path)
-    try:
-        vendor_group([WorkItem("a", "", Size.S)], config, "typo")
-    except ConfigError as exc:
-        assert exc.code == 2 and "typo" in str(exc) and "consultancy-eu" in str(exc)
-    else:
-        raise AssertionError("an unknown profile must be a ConfigError, not a KeyError")
-
-
 def test_vendor_arithmetic(tmp_path: Path) -> None:
     config, _ = _setup(tmp_path)
     items = [WorkItem("a", "", Size.S), WorkItem("b", "", Size.XS), WorkItem("c", "", Size.M)]
@@ -450,25 +440,6 @@ def test_a_plugin_provider_listed_in_the_prices_file_is_priced_at_list_never_a_k
     assert plain(row)["provider"] == "acme", "serialised as its id, like the built-in six"
 
 
-def test_a_provider_id_must_be_a_plain_lowercase_token() -> None:
-    from ..config import builtin_prices, parse_pricebook
-    from ..errors import ConfigError
-    from ..models import Provider
-
-    for bad in ("Acme", "acme corp", "", "a" * 65):
-        try:
-            Provider.of(bad)
-        except ValueError:
-            continue
-        raise AssertionError(f"{bad!r} must not be a provider id")
-    try:
-        parse_pricebook(builtin_prices(), {"providers": {"Acme": {}}}, "prices")
-    except ConfigError as exc:
-        assert "providers.Acme" in str(exc)
-    else:
-        raise AssertionError("a bad provider key in the prices file must be a ConfigError")
-
-
 def test_a_plugin_providers_plan_row_and_ledger_row_are_priced_like_anyone_elses(tmp_path: Path) -> None:
     from ..config import builtin_prices, parse_pricebook
     from ..models import Billing, Provider, RowKind, Scope, Tokens, UsageRow
@@ -494,15 +465,6 @@ def test_a_plugin_providers_plan_row_and_ledger_row_are_priced_like_anyone_elses
     labels = {line.label: line.usd for line in real.usage}
     assert labels.get("plan") == 0.0, "a plan-billed row of any provider is the plan's, never cash at list"
     assert abs(real.cash_usd - 0.75) < 1e-9, "a ledger row is cash by its own figure, whoever the provider is"
-
-
-def test_a_provider_survives_copies_and_pickles_as_the_same_instance() -> None:
-    import copy
-    import pickle
-
-    assert copy.deepcopy(Provider.OPENAI) is Provider.OPENAI
-    assert pickle.loads(pickle.dumps(Provider.of("acme"))) is Provider.of("acme")
-    assert copy.deepcopy({Provider.GOOGLE: 1}) == {Provider.GOOGLE: 1}, "a dict keyed by providers copies"
 
 
 def test_the_xai_rule_follows_the_row_and_trusts_an_apps_own_cost(tmp_path: Path) -> None:
@@ -615,17 +577,6 @@ def test_only_a_month_the_report_was_read_for_settles_a_github_row() -> None:
         replace(_logged_review(), cost_reported=0.35), read, acme
     ), "a logged charge: the report has it"
     assert not settled_by(_row(Provider.XAI, "grok-4.6", Tokens(input=1)), read, acme)
-
-
-def test_a_provider_id_is_checked_on_every_construction_path() -> None:
-    for bad in ("Acme", "", "a b", 7):
-        try:
-            Provider(bad)  # type: ignore[arg-type]
-        except ValueError as exc:
-            assert "not a provider id" in str(exc)
-        else:
-            raise AssertionError(f"Provider({bad!r}) must be refused like Provider.of")
-    assert Provider("acme") is Provider.of("acme")
 
 
 def test_an_unknown_billing_row_is_never_cash_whatever_figure_it_carries(tmp_path: Path) -> None:

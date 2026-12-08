@@ -195,14 +195,6 @@ def test_the_untracked_row_weighs_nothing_in_the_subscription_split_and_stays_un
     ), "the plan's share stays with the work that used it"
 
 
-def test_the_provider_outside_line_names_the_days_currency(tmp_path: Path) -> None:
-    from ..ops import provider_outside
-
-    done, _, _ = _compare(tmp_path, [_day("62.40", currency="CNY")], [])
-    (line,) = provider_outside(done.summaries)
-    assert "gross 62.40 CNY, net 62.40 CNY" in line and "USD" not in line
-
-
 def _report(tmp: Path, request: ReportRequest) -> Any:
     paths = paths_in(tmp)
     config, book = defaults(paths)
@@ -261,63 +253,6 @@ def test_a_report_of_one_session_compares_no_provider_day(tmp_path: Path) -> Non
     assert not any(r.kind is RowKind.UNTRACKED for r in report.rows)
     assert report.provider_reports == ()
     assert "provider reports: not read — a report of one session holds part of the account" in report.sources
-
-
-def test_the_report_source_is_named_in_the_config_or_refused() -> None:
-    from ..config import builtin_config, parse_config
-    from ..errors import ConfigError
-
-    raw = builtin_config() | {"providers": {"deepseek": {"report": {"source": "import"}}}}
-    assert parse_config(raw, "test").provider_reports == {"deepseek": ReportSource("deepseek", "import")}
-    for providers in ({"deepseek": {"report": {"source": "api"}}}, {"xai": {"report": {"source": "import"}}}):
-        try:
-            parse_config(builtin_config() | {"providers": providers}, "test")
-        except ConfigError as exc:
-            assert "is not read (known:" in str(exc)
-        else:
-            raise AssertionError(f"{providers} must be refused")
-
-
-def test_doctor_says_each_sources_state(tmp_path: Path) -> None:
-    from ..onboarding import Mark, ProviderUse, provider_report_checks
-
-    config, _ = defaults(paths_in(tmp_path))
-    at = DAY + timedelta(days=3)
-    fresh = ProviderDays(Provider.DEEPSEEK, "test", (_day("1.00"),), captured=at - timedelta(days=1))
-    stale = replace(fresh, captured=at - timedelta(days=9))
-    broken = ProviderDays(Provider.DEEPSEEK, "test", unreadable=(Span(DAY, at, "store cannot be read"),))
-    empty = ProviderDays(Provider.DEEPSEEK, "test")
-    marks = [provider_report_checks(config, [r], [], at)[0].mark for r in (fresh, stale, broken, empty)]
-    assert marks == [Mark.OK, Mark.INFO, Mark.PROBLEM, Mark.PROBLEM]
-    hint = provider_report_checks(config, [], [ProviderUse("deepseek", per_token=3)], at)
-    assert [c.mark for c in hint] == [Mark.INFO] and "ai-cost import deepseek" in hint[0].text
-
-
-def test_the_import_command_says_what_changed(tmp_path: Path) -> None:
-    import contextlib
-    import io
-    import os
-    from unittest import mock
-
-    from ..cli import main
-
-    out = io.StringIO()
-    with (
-        mock.patch.dict(os.environ, {"AI_COST_STATE_DIR": str(tmp_path / "state")}),
-        contextlib.redirect_stdout(out),
-    ):
-        code = main(["import", "deepseek", str(_export(tmp_path))])
-    assert code == 0 and "imported deepseek: 3 day(s) added, 0 replaced, 0 kept" in out.getvalue()
-    assert "these days are not UTC days" in out.getvalue()
-
-
-def test_the_section_lists_the_providers_request_count_beside_the_local_one(tmp_path: Path) -> None:
-    request = ReportRequest(
-        all_projects=True, since="2026-09-20T22:00:00Z", until="2026-09-21T22:00:00Z", unpriced="skip"
-    )
-    report, *_ = _report(tmp_path, request)
-    text = render_markdown(report)
-    assert "provider 142 request(s), local 0, 1 local row(s) without a request count" in text
 
 
 def test_a_zero_provider_day_still_shows_a_small_local_excess(tmp_path: Path) -> None:

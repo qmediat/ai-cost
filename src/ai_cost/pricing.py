@@ -7,7 +7,7 @@ cost is priced at that cost; a row with neither raises ``PricingError``.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Callable
 
 from .config import Config, PriceBook
@@ -57,14 +57,29 @@ def normalize(tokens: Tokens, cache_ttl_default: str) -> Tokens:
     )
 
 
+def next_switch(price: TokenTierPrice) -> date | None:
+    """The day the ``next`` block takes over: its ``from``, else the day after ``valid_until``."""
+    if price.next is None:
+        return None
+    return price.next_from or (price.valid_until + timedelta(days=1) if price.valid_until else None)
+
+
+def block_in_force(price: TokenTierPrice, day: date) -> tuple[TokenTierPrice, date | None]:
+    """The block priced on ``day`` and the day it took over (None: the row's own block is still the one)."""
+    start: date | None = None
+    while price.next is not None:
+        switch = next_switch(price)
+        if switch is None or day < switch:
+            break
+        price, start = price.next, switch
+    return price, start
+
+
 def current_price(price: TokenTierPrice, at: datetime | None) -> TokenTierPrice:
     """The announced ``next`` price once its date has come (``from``, else the day after ``valid_until``)."""
     if price.next is None or at is None:
         return price
-    switch = price.next_from or (price.valid_until + timedelta(days=1) if price.valid_until else None)
-    if switch and in_utc(at).date() >= switch:
-        return current_price(price.next, at)
-    return price
+    return block_in_force(price, in_utc(at).date())[0]
 
 
 def prompt_length(tokens: Tokens) -> int:

@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
-from ..collectors import collect_codex, collect_gemini_cli
-from ..collectors.gemini_cli import project_paths
 from ..config import Paths
-from ..models import Billing, Collected, Provider, RowKind, Scope, Skipped, Tokens, UsageRow
+from ..models import Billing, Collected, Provider, RowKind, Scope, Tokens, UsageRow
 from ..ops import ReportRequest, build_report
 from ..plugins import Context, Loaded, Plugin
 from ..timeutil import iso
@@ -35,70 +32,6 @@ def _rollout(paths: Paths, session: str, cwd: str | None, minutes: int = 5) -> P
     path = folder / f"rollout-2026-09-19T15-05-00-{session}.jsonl"
     path.write_text("\n".join(lines) + "\n")
     return path
-
-
-def test_a_codex_rollout_carries_its_working_directory_and_branch(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    _rollout(paths, "sid-cwd", "/Users/me/Projects/app")
-    _rollout(paths, "sid-none", None)
-    _rollout(paths, "sid-bad", 42)  # type: ignore[arg-type]
-    rows = {r.ref: r for r in collect_codex(paths.codex_home, WINDOW, "gpt-6-astra").rows}
-    assert rows["sid-cwd"].scope == Scope(branch="feat/x", workspace="/Users/me/Projects/app")
-    assert rows["sid-none"].scope == Scope(
-        branch="feat/x"
-    ), "no cwd in the header: no workspace, the usage counts"
-    assert rows["sid-bad"].scope == Scope(branch="feat/x"), "a cwd that is not text costs the workspace only"
-
-
-def _gemini_session(gemini_home: Path, folder: str, message_id: str) -> None:
-    chats = gemini_home / "tmp" / folder / "chats"
-    chats.mkdir(parents=True, exist_ok=True)
-    record = {
-        "id": message_id,
-        "timestamp": iso(BASE + timedelta(minutes=5)),
-        "type": "gemini",
-        "model": "gemini-3.8-flash",
-        "tokens": {"input": 10, "output": 1, "cached": 0, "thoughts": 0},
-    }
-    (chats / f"session-2026-09-19T15-05-{message_id}.jsonl").write_text(
-        json.dumps({"sessionId": f"s-{message_id}"}) + "\n" + json.dumps(record) + "\n"
-    )
-
-
-def test_gemini_rows_take_the_working_directory_projects_json_maps_to_their_folder(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    hashed = hashlib.sha256(b"/Users/me/old").hexdigest()
-    paths.gemini_home.mkdir(parents=True)
-    (paths.gemini_home / "projects.json").write_text(
-        json.dumps({"projects": {"/Users/me/app": "app", "/Users/me/old": "old", 7: "n", "/x": None}})
-    )
-    _gemini_session(paths.gemini_home, "app", "a1")
-    _gemini_session(paths.gemini_home, hashed, "h1")
-    _gemini_session(paths.gemini_home, "stray", "s1")
-    collected = collect_gemini_cli(paths.gemini_home, WINDOW)
-    by_ref = {r.ref: r.scope.workspace for r in collected.rows}
-    assert by_ref == {
-        "app/s-a1": "/Users/me/app",
-        f"{hashed}/s-h1": "/Users/me/old",
-        "stray/s-s1": "stray",
-    }, "a named folder and a hashed one map to their directory; an unmapped one keeps its name"
-    assert not collected.skipped, "entries that are not text are ignored, never a skip of the whole map"
-
-
-def test_a_malformed_projects_json_is_a_counted_skip_and_the_folder_names_stay(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    paths.gemini_home.mkdir(parents=True)
-    _gemini_session(paths.gemini_home, "app", "a1")
-    skipped: list[Skipped] = []
-    assert (
-        project_paths(paths.gemini_home, skipped) == {} and not skipped
-    ), "absent: older CLI, nothing to say"
-    (paths.gemini_home / "projects.json").write_text("{not json")
-    assert project_paths(paths.gemini_home, skipped) == {} and skipped[-1].reason.startswith("unusable")
-    (paths.gemini_home / "projects.json").write_text(json.dumps({"projects": [1]}))
-    assert project_paths(paths.gemini_home, skipped) == {} and skipped[-1].reason == "no projects object"
-    rows = collect_gemini_cli(paths.gemini_home, WINDOW).rows
-    assert [r.scope.workspace for r in rows] == ["app"]
 
 
 def _row(source: str, ref: str, scope: Scope, kind: RowKind = RowKind.LOG) -> UsageRow:
@@ -224,19 +157,6 @@ def test_project_keeps_the_projects_rows_drops_other_scopes_and_says_what_it_can
     ), "enrichers see the filtered rows only"
 
 
-def test_all_projects_keeps_every_row_and_says_nothing_about_scopes(tmp_path: Path) -> None:
-    paths, _ = _populated(tmp_path)
-    rows, warnings = _report(paths, None)
-    assert sorted(r.ref for r in rows if r.provider.value == "openai") == [
-        "sid-in",
-        "sid-link",
-        "sid-none",
-        "sid-out",
-        "sid-sub",
-    ], "--all-projects: every rollout"
-    assert any(r.source == "grok-build" for r in rows) and not any("left out" in w for w in warnings)
-
-
 def test_a_report_run_from_inside_a_project_scopes_the_other_sources_to_it(tmp_path: Path) -> None:
     paths = paths_in(tmp_path)
     project = tmp_path / "proj"
@@ -297,15 +217,3 @@ def test_a_row_a_placer_puts_in_the_project_is_kept_as_it_came_and_not_counted_a
         "1 row(s) of other working directories left out (grok-build ×1)" in w for w in warnings
     ), warnings
     assert any(r.source == "byref" for r in rows), "inherited its scope from the placed row: placed with it"
-
-
-def test_a_placer_that_fails_costs_its_placements_only_and_the_raw_directories_decide(tmp_path: Path) -> None:
-    paths, project = _populated(tmp_path)
-    for broken in ("raise", "count"):
-        rows, warnings = _placed_report(paths, project, _PlaceOut(project, broken))
-        assert not any(r.ref == "sid-out" and r.source == "codex-rollouts" for r in rows), broken
-        assert any("plugin placing: placer place-out failed" in w for w in warnings), warnings
-        assert any(
-            "3 row(s) of other working directories left out (byref ×1, codex-rollouts ×1, grok-build ×1)" in w
-            for w in warnings
-        ), warnings

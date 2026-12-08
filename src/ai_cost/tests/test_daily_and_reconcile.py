@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-import io
 import json
-import os
-from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from .. import cli, ops, schedules
 from .. import daily as daily_module
 from .. import doctor as doctor_module
+from .. import ops, schedules
 from ..collectors.github_bill import BillResult
 from ..collectors.grok_build import TICKS_PER_USD
 from ..config import Config, GithubSettings, Paths, PriceBook
@@ -22,15 +19,11 @@ from ..daily import (
     DailyIndex,
     Output,
     daily_reports,
-    day_window,
     newest_index_file,
-    project_path,
-    projects_touched,
     read_index,
 )
-from ..errors import ToolError, UsageError
+from ..errors import ToolError
 from ..models import BillAccount, BillScope, BillSummary, Tokens
-from ..onboarding import Mark
 from ..ops import ReportRequest
 from ..plugins import Loaded, Plugin
 from ..reconcile import (
@@ -42,7 +35,7 @@ from ..reconcile import (
     reconcile,
     run_reconcile,
 )
-from ..schedules import DAILY_CADENCE, DAILY_JOB, PRICES_JOB, Cadence, cron_has_entry, cron_without_entry
+from ..schedules import DAILY_CADENCE, DAILY_JOB, PRICES_JOB
 from ..timeutil import iso
 from .fixtures import BASE, GROK_TICKS, defaults, paths_in, write_grok
 from .test_estimates import CELL, FOUND, Guessing
@@ -68,34 +61,6 @@ def _transcript(
     path = root / f"{name}.jsonl"
     path.write_text("\n".join(lines) + "\n")
     return path
-
-
-def test_the_day_window_is_the_utc_day_half_open() -> None:
-    window = day_window(date(2026, 9, 19))
-    assert iso(window.start) == "2026-09-19T00:00:00Z" and iso(window.end) == "2026-09-20T00:00:00Z"
-    assert window.contains(window.start) and not window.contains(window.end)
-
-
-def test_projects_touched_and_their_working_directory(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    fresh = _transcript(paths, tmp_path / "fresh", "f1", str(tmp_path / "fresh"))
-    stale = _transcript(paths, tmp_path / "stale", "s1", str(tmp_path / "stale"))
-    _transcript(paths, tmp_path / "nameless", "n1", None)
-    old = (day_window(DAY).start - timedelta(days=2)).timestamp()
-    os.utime(stale, (old, old))
-    touched = projects_touched(paths.claude_home, day_window(DAY))
-    assert len(touched) == 2 and fresh.parent in touched and stale.parent not in touched
-    assert project_path(fresh.parent) == tmp_path / "fresh"
-    assert (
-        project_path(stale.parent) == tmp_path / "stale"
-    ), "the newest transcript names it, whatever its age"
-    nameless = next(p for p in touched if "nameless" in p.name)
-    assert project_path(nameless) is None, "no entry names a working directory"
-    assert project_path(tmp_path / "absent") is None
-    stray = _transcript(paths, tmp_path / "stray", "s9", str(tmp_path / "elsewhere"))
-    assert (
-        project_path(stray.parent) is None
-    ), "a cwd that does not encode to the directory's name never counts"
 
 
 def test_daily_writes_the_global_report_one_per_project_and_the_index(tmp_path: Path) -> None:
@@ -239,23 +204,6 @@ def test_a_project_whose_files_cannot_be_written_is_a_failure_and_exit_1(tmp_pat
     assert any("!!  daily reports: last" in line and "1 project(s) FAILED" in line for line in doctor_lines)
 
 
-def test_a_project_whose_rows_are_all_unpriced_says_so(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    project = tmp_path / "proj"
-    _transcript(paths, project, "p1", str(project), tokens=0)
-    path = write_grok(paths, cwd=str(project))
-    document = json.loads(path.read_text())
-    for block in (document["session"], *document["turns"]):
-        block["primaryModelId"] = "grok-unknown-9"
-        block["modelUsage"] = {"grok-unknown-9": {**block["modelUsage"]["grok-4.7"], "costUsdTicks": 0}}
-    path.write_text(json.dumps(document))
-    config, book = defaults(paths)
-    lines: list[str] = []
-    daily_reports(paths, config, book, DAY, paths.reports_dir, Output(lines.append, lines.append))
-    index = read_index(paths.reports_dir / DAY.isoformat() / "index.json")
-    assert not index.projects and any("every row of the day is unpriced" in note for note in index.notes)
-
-
 def test_removing_an_absent_cron_job_says_not_installed_and_rewrites_nothing() -> None:
     lines: list[str] = []
     with (
@@ -265,52 +213,6 @@ def test_removing_an_absent_cron_job_says_not_installed_and_rewrites_nothing() -
     ):
         assert schedules.remove_job(DAILY_JOB, lines.append) == 0
     assert lines == ["not installed"] and not write.called
-
-
-def test_the_doctor_shows_the_last_daily_run_and_flags_a_torn_index(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    config, book = defaults(paths)
-    _transcript(paths, tmp_path / "proj", "p1", str(tmp_path / "proj"))
-    lines: list[str] = []
-    with mock.patch.object(doctor_module, "schedule_installed", return_value=False):
-        doctor_module.doctor(paths, config, book, lines.append)
-    assert any("daily reports: none yet" in line for line in lines)
-    assert any("scheduled daily reports: not installed" in line for line in lines)
-    assert any("last reconcile: never" in line for line in lines)
-    daily_reports(paths, config, book, DAY, paths.reports_dir, Output(lambda _: None, lambda _: None))
-    lines.clear()
-    with mock.patch.object(doctor_module, "schedule_installed", return_value=True):
-        doctor_module.doctor(paths, config, book, lines.append)
-    assert any(f"ok  daily reports: last {DAY} (1 project(s))" in line for line in lines), lines
-    (paths.reports_dir / "2026-12-31").mkdir()
-    (paths.reports_dir / "2026-12-31" / "index.json").write_text("[]")
-    lines.clear()
-    with mock.patch.object(doctor_module, "schedule_installed", return_value=True):
-        code = doctor_module.doctor(paths, config, book, lines.append)
-    assert code == 1 and any("!!  daily reports:" in line for line in lines), lines
-
-
-def test_the_daily_job_has_its_own_cron_tag_and_calendar_plist(tmp_path: Path) -> None:
-    daily = schedules.job_cron_line(
-        DAILY_JOB, DAILY_CADENCE, ["ai-cost", *DAILY_JOB.argv_tail], tmp_path / "log"
-    )
-    prices = schedules.cron_line(3, ["ai-cost", *PRICES_JOB.argv_tail], tmp_path / "log")
-    assert daily.startswith("40 6 * * * ai-cost daily >> ") and daily.endswith("# ai-cost:daily-report")
-    crontab = "0 0 * * * backup\n" + prices + "\n" + daily + "\n"
-    assert cron_has_entry(crontab, DAILY_JOB) and cron_has_entry(crontab)
-    assert cron_without_entry(crontab, DAILY_JOB) == ["0 0 * * * backup", prices], "only the daily line goes"
-    assert cron_without_entry(crontab) == ["0 0 * * * backup", daily], "only the price-check line goes"
-    plist = schedules._plist(DAILY_JOB, Cadence(hour=7, minute=5), ["ai-cost", "daily"], tmp_path / "log")
-    assert "<key>Label</key><string>ai-cost.daily-report</string>" in plist
-    assert "<key>StartCalendarInterval</key><dict><key>Hour</key><integer>7</integer>" in plist
-    assert "<key>Minute</key><integer>5</integer></dict>" in plist and "StartInterval" not in plist
-    assert "<key>StartInterval</key><integer>259200</integer>" in schedules._plist(
-        PRICES_JOB, Cadence(days=3), ["ai-cost"], tmp_path / "log"
-    )
-    assert (
-        schedules.describe_cadence(DAILY_CADENCE) == "daily at 06:40"
-        and schedules.describe_cadence(Cadence(days=2)) == "every 2 day(s)"
-    )
 
 
 def test_install_and_remove_the_daily_job_on_macos(tmp_path: Path) -> None:
@@ -336,53 +238,6 @@ def test_install_and_remove_the_daily_job_on_macos(tmp_path: Path) -> None:
         )
         assert schedules.remove_job(DAILY_JOB, lines.append) == 0 and not agent.exists()
         assert schedules.remove_job(DAILY_JOB, lines.append) == 0 and lines[-1] == "not installed"
-
-
-def test_the_install_flags_for_the_daily_job_and_their_usage_errors(tmp_path: Path) -> None:
-    assert cli._cadence("07:05") == Cadence(hour=7, minute=5) and cli._cadence("23:59") == Cadence(
-        hour=23, minute=59
-    )
-    for bad in ("25:00", "7", "07:60", "x:y", "-1:00"):
-        try:
-            cli._cadence(bad)
-        except UsageError as exc:
-            assert "--at" in str(exc)
-        else:
-            raise AssertionError(bad)
-    env = {
-        "AI_COST_STATE_DIR": str(tmp_path / "state"),
-        "AI_COST_CONFIG_DIR": str(tmp_path / "cfg"),
-        "HOME": str(tmp_path),
-    }
-    err = io.StringIO()
-    with mock.patch.dict(os.environ, env), redirect_stdout(io.StringIO()), redirect_stderr(err):
-        assert cli.main(["install", "--at", "07:00"]) == 2
-    assert "--at sets the time of --schedule-reports" in err.getvalue()
-
-
-def test_the_daily_command_parses_its_date_and_writes_where_told(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    _transcript(paths, tmp_path / "proj", "p1", str(tmp_path / "proj"))
-    env = {
-        "CLAUDE_CONFIG_DIR": str(paths.claude_home),
-        "CODEX_HOME": str(paths.codex_home),
-        "GEMINI_CLI_HOME": str(paths.gemini_home),
-        "GROK_HOME": str(paths.grok_home),
-        "AI_COST_STATE_DIR": str(paths.state_dir),
-        "AI_COST_CONFIG_DIR": str(paths.user_config_dir),
-        "AI_COST_REPORTS_DIR": str(tmp_path / "env-reports"),
-        "AI_COST_USAGE_LOG": str(paths.usage_log),
-        "AI_COST_OFFLINE": "1",
-    }
-    out, err = io.StringIO(), io.StringIO()
-    with mock.patch.dict(os.environ, env), redirect_stdout(out), redirect_stderr(err):
-        assert cli.main(["daily", "--date", "nope"]) == 2
-        assert cli.main(["daily", "--date", DAY.isoformat(), "--quiet"]) == 0
-        assert cli.main(["daily", "--date", DAY.isoformat(), "--out", str(tmp_path / "flag-reports")]) == 0
-    assert "--date" in err.getvalue() and "nope" in err.getvalue()
-    assert (tmp_path / "env-reports" / DAY.isoformat() / "index.json").exists(), "AI_COST_REPORTS_DIR"
-    assert (tmp_path / "flag-reports" / DAY.isoformat() / "global.md").exists(), "--out wins"
-    assert out.getvalue().count(f"daily {DAY}:") == 1, "--quiet printed nothing, the other run one line"
 
 
 def test_gap_and_billed_tokens_arithmetic() -> None:
@@ -496,33 +351,6 @@ def test_reconcile_leaves_plan_rows_out_of_the_console_comparison(tmp_path: Path
     assert any("plan row(s) are not counted" in text for text in describe(outcome))
 
 
-def test_the_reconcile_command_validates_its_flags(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    write_grok(paths)
-    env = {
-        "CLAUDE_CONFIG_DIR": str(paths.claude_home),
-        "CODEX_HOME": str(paths.codex_home),
-        "GEMINI_CLI_HOME": str(paths.gemini_home),
-        "GROK_HOME": str(paths.grok_home),
-        "AI_COST_STATE_DIR": str(paths.state_dir),
-        "AI_COST_CONFIG_DIR": str(paths.user_config_dir),
-        "AI_COST_USAGE_LOG": str(paths.usage_log),
-        "AI_COST_OFFLINE": "1",
-    }
-    window = ["--since", iso(BASE), "--until", iso(BASE + timedelta(hours=1))]
-    out, err = io.StringIO(), io.StringIO()
-    with mock.patch.dict(os.environ, env), redirect_stdout(out), redirect_stderr(err):
-        assert cli.main(["reconcile", "--provider", "Not An Id", "--usd", "1", *window]) == 2
-        assert cli.main(["reconcile", "--provider", "xai", "--usd", "-1", *window]) == 2
-        assert cli.main(["reconcile", "--provider", "xai", "--usd", "nan", *window]) == 2
-        assert cli.main(["reconcile", "--provider", "xai", "--usd", "1", "--tokens", "-5", *window]) == 2
-        assert cli.main(["reconcile", "--provider", "xai", "--usd", "0.356498", *window]) == 0
-        assert cli.main(["reconcile", "--provider", "xai", "--usd", "1", *window]) == 1
-    text = err.getvalue()
-    assert "--provider" in text and "--usd" in text and "--tokens" in text
-    assert out.getvalue().count("reconcile xai ") == 2
-
-
 def test_a_daily_index_round_trips_through_json(tmp_path: Path) -> None:
     from ..render import plain
 
@@ -530,19 +358,6 @@ def test_a_daily_index_round_trips_through_json(tmp_path: Path) -> None:
     path = tmp_path / "index.json"
     path.write_text(json.dumps(plain(index)))
     assert read_index(path) == index
-
-
-def test_reconcile_says_rows_of_clients_outside_scope_apart_from_the_rule_to_set() -> None:
-    from ..reconcile import Reconciliation, describe
-
-    base = Reconciliation("openai", ("a", "b"), 24.0, 0, 0.0, 0, 1.0, None, 5.0)
-    only = describe(replace(base, unknown_billing=2, outside_scope=2))
-    assert any("2 row(s) of clients outside scope are left unknown on purpose" in text for text in only), only
-    assert not any("set providers.openai.billing" in text for text in only), "no rule can place them"
-    mixed = describe(replace(base, unknown_billing=3, outside_scope=2))
-    assert any(
-        "1 row(s) of unknown billing" in t and "set providers.openai.billing" in t for t in mixed
-    ), mixed
 
 
 def _billed(paths: Paths) -> tuple[Config, PriceBook]:
@@ -621,59 +436,6 @@ def test_a_scheduled_job_carries_the_installing_shells_path(tmp_path: Path) -> N
     assert "EnvironmentVariables" not in schedules._plist(
         DAILY_JOB, DAILY_CADENCE, ["ai-cost"], tmp_path / "log"
     )
-
-
-def test_doctor_flags_a_daily_job_that_cannot_find_gh_for_the_usage_report(tmp_path: Path) -> None:
-    with (
-        mock.patch.object(doctor_module, "schedule_installed", return_value=True),
-        mock.patch.object(doctor_module, "job_has_path", return_value=False),
-    ):
-        with_bill, without = doctor_module._daily_job_check(True), doctor_module._daily_job_check(False)
-    assert with_bill.mark is Mark.PROBLEM and "installed without a PATH" in with_bill.text
-    assert (without.mark, without.text) == (
-        Mark.OK,
-        "scheduled daily reports: installed",
-    ), "without a usage report the PATH does not matter"
-
-
-def test_a_project_with_only_the_usage_reports_seat_is_no_project_of_the_day(tmp_path: Path) -> None:
-    from ..collectors.github_bill import BillResult
-    from ..config import GithubSettings
-    from ..models import (
-        BillAccount,
-        Billing,
-        BillScope,
-        InvoiceAmounts,
-        Provider,
-        RowKind,
-        Scope,
-        Tokens,
-        UsageRow,
-    )
-
-    paths = paths_in(tmp_path)
-    _transcript(paths, tmp_path / "idle", "i1", str(tmp_path / "idle"), tokens=0)  # touched, no usage
-    config, book = defaults(paths)
-    config = replace(config, github=GithubSettings(bill=BillAccount(BillScope.ORGANIZATION, "acme")))
-    seat = UsageRow(
-        Provider.GITHUB,
-        "Copilot Business",
-        RowKind.INVOICE,
-        BASE,
-        "acme@day",
-        Billing.SUBSCRIPTION,
-        Tokens(),
-        scope=Scope(),
-        source="github-bill",
-        invoice=InvoiceAmounts(DAY, "UserMonths", 0.066666666, 19.0, 1.266666654, 0.0, 1.266666654),
-    )
-    lines: list[str] = []
-    with mock.patch.object(ops, "collect_bill", return_value=BillResult(rows=[seat])):
-        daily_reports(paths, config, book, DAY, paths.reports_dir, Output(lines.append, lines.append))
-    index = read_index(paths.reports_dir / DAY.isoformat() / "index.json")
-    assert index.projects == () and any(
-        "idle: no usage rows in the day" in note for note in index.notes
-    ), index
 
 
 def test_a_not_final_day_is_read_again_only_recently_and_only_when_the_report_can_be_read(

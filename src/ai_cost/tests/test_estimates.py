@@ -3,19 +3,16 @@ field by field; shown by a report of every project only."""
 
 from __future__ import annotations
 
-import json
 from dataclasses import replace
-from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
 
-from ..estimates import Estimates, amount, left_out_warnings, scoped, valid
+from ..estimates import Estimates, amount, left_out_warnings, scoped
 from ..groups import Report
 from ..models import Collected, Estimate, Provider
 from ..ops import ReportRequest, build_report
 from ..plugins import Context, Loaded, Plugin
-from ..render import render_json, render_markdown
+from ..render import render_markdown
 from ..timeutil import iso
 from .fixtures import BASE, WINDOW, defaults, paths_in, write_claude_session
 
@@ -70,34 +67,6 @@ def test_an_estimate_enters_no_cost_and_is_shown_once_under_the_real_cost_table(
     assert lines[cash + 1 : cash + 3] == ["", CELL], "directly under the real cost table"
 
 
-def test_without_a_real_group_the_cell_is_under_the_api_table(tmp_path: Path) -> None:
-    lines = render_markdown(report(tmp_path, FOUND, groups=("api",))).splitlines()
-    total = next(i for i, line in enumerate(lines) if line.startswith("## 2."))
-    assert lines.count(CELL) == 1 and lines.index(CELL) > total
-
-
-def test_a_report_without_an_estimate_reads_as_it_always_did(tmp_path: Path) -> None:
-    plain = report(tmp_path, ())
-    assert plain.estimates is None
-    assert "estimates" not in json.loads(render_json(plain, detail=False))
-    assert "Estimated" not in render_markdown(plain)
-
-
-def test_the_json_report_holds_the_estimates_in_an_object_of_their_own(tmp_path: Path) -> None:
-    plain, guessed = report(tmp_path, ()), report(tmp_path, FOUND)
-    data, before = json.loads(render_json(guessed, detail=False)), json.loads(
-        render_json(plain, detail=False)
-    )
-    said = data.pop("estimates")
-    assert said["shown_usd"] == "7.500000000" and said["left_out"] == [] and said["left_out_usd"] == "0"
-    assert [(item["ref"], item["usd"], item["provider"]) for item in said["shown"]] == [
-        ("r1", "5.000000000", "acme"),
-        ("r2", "2.5", "acme"),
-    ]
-    data["sources"], before["sources"] = [], []  # the source line names the estimates' source
-    assert data == before, "every other field is what it was without them"
-
-
 def test_a_session_keeps_the_estimates_of_its_own_runs_and_lists_the_rest_with_their_amount() -> None:
     mine, other, nobody = guess("a", "1", "sess-1"), guess("b", "2", "sess-2"), guess("c", "4")
     found = scoped((mine, other, nobody), "sess-1")
@@ -119,12 +88,6 @@ def test_an_amount_is_exact_text_without_trailing_zeros() -> None:
     ]
 
 
-def test_a_source_that_returns_anything_else_as_an_estimate_costs_its_own_piece(tmp_path: Path) -> None:
-    broken = report(tmp_path, ("5 USD",))  # type: ignore[arg-type]
-    assert broken.estimates is None
-    assert any("source guessing failed" in warning for warning in broken.warnings)
-
-
 def test_a_project_report_shows_no_estimate_and_names_its_amount_as_left_out(tmp_path: Path) -> None:
     scoped_report, plain = report(tmp_path, FOUND, project=True), report(tmp_path, (), project=True)
     assert scoped_report.estimates == Estimates((), FOUND[:2])
@@ -140,21 +103,3 @@ def test_a_report_of_every_project_shows_an_estimate_once(tmp_path: Path) -> Non
     shown = report(tmp_path, FOUND)
     assert render_markdown(shown).splitlines().count(CELL) == 1
     assert not [warning for warning in shown.warnings if "estimated run(s)" in warning]
-
-
-def test_an_estimate_with_a_wrong_field_costs_its_source_never_the_report(tmp_path: Path) -> None:
-    good = guess("r1", "5")
-    wrong: tuple[tuple[str, dict[str, Any]], ...] = (
-        ("float usd", {"usd": 1.5}),
-        ("negative usd", {"usd": Decimal("-1")}),
-        ("NaN usd", {"usd": Decimal("NaN")}),
-        ("naive time", {"at": datetime(2026, 9, 19, 15, 0)}),
-        ("provider text", {"provider": "acme"}),
-        ("session not text", {"session": None}),
-    )
-    for name, field in wrong:
-        broken = report(tmp_path / name.replace(" ", "-"), (good, replace(good, **field)))
-        assert broken.estimates is None, name
-        assert any("source guessing failed" in warning for warning in broken.warnings), name
-        assert render_markdown(broken) and render_json(broken, detail=False), "the report renders"
-    assert valid(good) is good

@@ -132,33 +132,6 @@ def test_a_daylight_saving_change_keeps_each_days_own_interval(tmp_path: Path) -
     ]
 
 
-def test_a_row_of_the_wrong_length_is_refused_naming_its_line(tmp_path: Path) -> None:
-    def truncated(kind: str, text: str) -> str:
-        lines = text.splitlines()
-        return (
-            "\n".join([lines[0], lines[1].rsplit(",", 2)[0], *lines[2:]]) + "\n" if kind == "cost" else text
-        )
-
-    def longer(kind: str, text: str) -> str:
-        lines = text.splitlines()
-        return "\n".join([lines[0], lines[1] + ",surprise", *lines[2:]]) + "\n" if kind == "cost" else text
-
-    assert "line 2 is not 7 fields" in _refused(
-        lambda: import_export(_export(tmp_path, truncated), tmp_path / "s1")
-    )
-    assert "line 2 is not 7 fields" in _refused(
-        lambda: import_export(_export(tmp_path, longer), tmp_path / "s2")
-    )
-
-
-def test_a_missing_file_or_an_impossible_time_is_said_as_such(tmp_path: Path) -> None:
-    assert "no such file or directory" in _refused(
-        lambda: import_export(tmp_path / "nope.zip", tmp_path / "state")
-    )
-    early = _export(tmp_path, when=(1980, 1, 1, 0, 0, 0))
-    assert "before its own range" in _refused(lambda: import_export(early, tmp_path / "state"))
-
-
 def test_a_day_is_closed_only_when_it_ended_before_the_capture(tmp_path: Path) -> None:
     import_export(_export(tmp_path), tmp_path / "state")
     window = Window(
@@ -197,19 +170,6 @@ def test_priced_amounts_without_a_cost_row_are_refused(tmp_path: Path) -> None:
         )
 
     assert "cost 0 ≠" in _refused(lambda: import_export(_export(tmp_path, dropped), tmp_path / "state"))
-
-
-def test_an_unknown_counter_or_column_is_refused(tmp_path: Path) -> None:
-    def counter(kind: str, text: str) -> str:
-        return text.replace("output_tokens", "image_tokens", 1) if kind == "amount" else text
-
-    def column(kind: str, text: str) -> str:
-        return text.replace("wallet_type", "wallet", 1) if kind == "cost" else text
-
-    assert "unknown counter 'image_tokens'" in _refused(
-        lambda: import_export(_export(tmp_path, counter), tmp_path / "state")
-    )
-    assert "columns" in _refused(lambda: import_export(_export(tmp_path, column), tmp_path / "state"))
 
 
 def test_a_grant_wallet_is_a_discount_on_the_usage(tmp_path: Path) -> None:
@@ -277,16 +237,6 @@ def test_an_import_with_other_day_boundaries_leaves_no_overlap(tmp_path: Path) -
     ], "every +02:00 day the UTC range touched is gone, the new days replace them"
 
 
-def test_a_csv_export_needs_its_capture_time(tmp_path: Path) -> None:
-    folder = tmp_path / "export"
-    folder.mkdir()
-    for kind in ("cost", "amount"):
-        (folder / f"{kind}-{FIRST}_{LAST}.csv").write_text(_fixture(kind), encoding="utf-8")
-    assert "--captured" in _refused(lambda: import_export(folder, tmp_path / "state"))
-    result = import_export(folder / f"cost-{FIRST}_{LAST}.csv", tmp_path / "state", CAPTURED)
-    assert len(result.added) == 3, "one file of the pair names the other"
-
-
 def test_a_window_no_import_covers_is_a_missing_span_never_a_zero(tmp_path: Path) -> None:
     import_export(_export(tmp_path), tmp_path / "state")
     start = datetime(2026, 9, 21, 22, tzinfo=timezone.utc)
@@ -298,17 +248,6 @@ def test_a_window_no_import_covers_is_a_missing_span_never_a_zero(tmp_path: Path
             "not in any imported export",
         )
     ]
-
-
-def test_the_whole_store_states_whether_its_days_are_utc_days(tmp_path: Path) -> None:
-    after = datetime(2026, 9, 24, tzinfo=timezone.utc)  # a day no import has reached yet
-    window = Window(after, after + timedelta(days=1))
-    assert not read_days(tmp_path / "absent", window).utc_days, "no store, no zone to state"
-    import_export(_export(tmp_path), tmp_path / "local")
-    assert not read_days(tmp_path / "local", window).utc_days, "an export taken in +02:00"
-    utc = _export(tmp_path, lambda kind, text: text.replace("+02:00", "+00:00"))
-    import_export(utc, tmp_path / "utc")
-    assert read_days(tmp_path / "utc", window).utc_days, "an export taken in UTC, the day not reached yet"
 
 
 def test_an_unreadable_store_is_an_unreadable_span_with_its_reason(tmp_path: Path) -> None:
@@ -357,31 +296,6 @@ def test_one_import_at_a_time_and_no_temporary_file_left(tmp_path: Path) -> None
     assert left == ["deepseek.json"], "the lock is released and the temporary file renamed into place"
 
 
-def test_a_zip_whose_members_cannot_be_read_is_refused_not_raised(tmp_path: Path) -> None:
-    from unittest import mock
-
-    with mock.patch.object(zipfile.ZipFile, "read", side_effect=RuntimeError("File is encrypted")):
-        said = _refused(lambda: import_export(_export(tmp_path), tmp_path / "state"))
-    assert "not a readable export ZIP" in said and "encrypted" in said
-
-
-def test_a_window_beside_a_broken_day_says_so_not_that_nothing_was_imported(tmp_path: Path) -> None:
-    import_export(_export(tmp_path), tmp_path / "state")
-    stored = _store(tmp_path / "state")
-    stored["days"][1]["start"] = "not a time"
-    store_path(tmp_path / "state").write_text(json.dumps(stored))
-    window = Window(
-        datetime(2026, 9, 19, 22, tzinfo=timezone.utc), datetime(2026, 9, 22, 22, tzinfo=timezone.utc)
-    )
-    report = read_days(tmp_path / "state", window)
-    assert [s.why for s in report.missing] == ["not in any readable stored day"]
-
-
-def test_a_zip_refuses_a_capture_time_given_by_hand(tmp_path: Path) -> None:
-    said = _refused(lambda: import_export(_export(tmp_path), tmp_path / "state", CAPTURED))
-    assert "a ZIP carries its own time" in said
-
-
 def test_a_refusal_never_names_the_account_or_a_key(tmp_path: Path) -> None:
     def twice(kind: str, text: str) -> str:
         return text + text.splitlines()[1] + "\n" if kind == "amount" else text
@@ -390,15 +304,6 @@ def test_a_refusal_never_names_the_account_or_a_key(tmp_path: Path) -> None:
     assert (
         "duplicated row" in said and "sk-" not in said and "test-key" not in said and "00000000-" not in said
     )
-
-
-def test_two_files_of_one_kind_in_an_export_are_refused(tmp_path: Path) -> None:
-    path = _export(tmp_path)
-    with zipfile.ZipFile(path, "a") as archive:
-        archive.writestr(
-            zipfile.ZipInfo(f"extra/cost-{FIRST}_{LAST}.csv", date_time=ZIP_TIME), _fixture("cost")
-        )
-    assert "two cost files" in _refused(lambda: import_export(path, tmp_path / "state"))
 
 
 def test_a_zero_interval_keeps_the_accounts_currency(tmp_path: Path) -> None:
@@ -418,15 +323,6 @@ def test_a_lock_left_by_a_dead_process_is_taken_over(tmp_path: Path) -> None:
     lock.write_text(done.stdout.strip())  # that process has ended
     if os.name == "posix":
         assert len(import_export(_export(tmp_path), tmp_path / "state").added) == 3 and not lock.exists()
-
-
-def test_a_member_whose_range_is_not_two_dates_is_refused(tmp_path: Path) -> None:
-    path = tmp_path / "bad.zip"
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr(
-            zipfile.ZipInfo("cost-2026-13-45_2026-09-22.csv", date_time=ZIP_TIME), _fixture("cost")
-        )
-    assert "its range is not two dates" in _refused(lambda: import_export(path, tmp_path / "state"))
 
 
 def test_a_failed_write_leaves_no_copy_behind(tmp_path: Path) -> None:

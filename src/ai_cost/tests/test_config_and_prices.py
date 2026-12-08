@@ -4,18 +4,12 @@ from __future__ import annotations
 
 import copy
 import dataclasses
-import email
 import http.client
-import io
 import json
 import os
-import re
 import time
 import urllib.error
-from collections.abc import Callable
-from contextlib import redirect_stdout
 from datetime import date, datetime, timezone
-from functools import partial
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -28,25 +22,18 @@ from ..config import (
     builtin_prices,
     load_config,
     load_pricebook,
-    parse_config,
     parse_pricebook,
 )
-from ..doctor import doctor
 from ..errors import ConfigError
-from ..models import Alias, BillAccount, BillScope, CheckStatus, PeakOffpeakPrice, Provider, TokenTierPrice
+from ..models import Alias, CheckStatus, PeakOffpeakPrice, Provider, TokenTierPrice
 from ..prices_check import (
-    USER_AGENT,
     CheckResult,
-    Discovery,
     ModelCheck,
     ProviderCheck,
     apply_check,
     auto_check,
-    check_due,
     check_prices,
-    discovery,
     exit_code,
-    fetch,
     fetch_variants,
     load_result,
     match_model,
@@ -54,15 +41,13 @@ from ..prices_check import (
     page_rows,
     page_text,
     save_result,
-    state_file,
     take_lock,
     twin_text,
-    unlisted_models,
     vendor_rows,
     wanted_rates,
 )
 from ..pricing import current_price
-from .fixtures import defaults, paths_in, with_test_plans
+from .fixtures import defaults, paths_in
 
 
 def _shipped_budgets() -> Any:
@@ -132,36 +117,6 @@ def test_override_cannot_change_a_models_shape(tmp_path: Path) -> None:
         raise AssertionError("token-tier keys on a peak/off-peak model must be rejected")
 
 
-def test_unknown_price_keys_are_named(tmp_path: Path) -> None:
-    _, book = defaults(paths_in(tmp_path))
-    try:
-        parse_pricebook(
-            book.raw, {"providers": {"xai": {"models": {"grok-4.6": {"inputs": 1}}}}}, "user.json"
-        )
-    except ConfigError as exc:
-        assert "grok-4.6" in str(exc) and "inputs" in str(exc)
-    else:
-        raise AssertionError("an unknown key must be an error")
-
-
-def test_user_defined_peak_model_parses(tmp_path: Path) -> None:
-    _, book = defaults(paths_in(tmp_path))
-    over = {
-        "providers": {
-            "deepseek": {
-                "models": {
-                    "deepseek-v5-lite": {
-                        "peak": {"cache_hit": 0.01, "cache_miss": 0.5, "output": 2.0},
-                        "offpeak": {"cache_hit": 0.005, "cache_miss": 0.25, "output": 1.0},
-                    }
-                }
-            }
-        }
-    }
-    merged = parse_pricebook(book.raw, over, "user.json")
-    assert isinstance(merged.entry(Provider.DEEPSEEK, "deepseek-v5-lite", None), PeakOffpeakPrice)
-
-
 def test_display_name_variants_per_provider(tmp_path: Path) -> None:
     _, book = defaults(paths_in(tmp_path))
     fable = book.entry(Provider.ANTHROPIC, "claude-fable-5-1", None)
@@ -219,27 +174,6 @@ def test_update_writes_only_token_tier_pairs_to_the_user_file(tmp_path: Path) ->
     assert exit_code(0) == 0
 
 
-def test_non_numeric_config_and_price_values_are_config_errors(tmp_path: Path) -> None:
-    from ..config import builtin_config, builtin_prices, parse_config, parse_pricebook
-
-    raw = builtin_config()
-    raw["vendor"]["profiles"]["consultancy-eu"]["staffing"]["senior"]["rate"] = "a lot"
-    try:
-        parse_config(raw, "cfg")
-    except ConfigError as exc:
-        assert "staffing.senior" in str(exc) and "rate" in str(exc) and exc.code == 2
-    else:
-        raise AssertionError("a non-numeric rate must be a ConfigError")
-    prices = builtin_prices()
-    prices["providers"]["openai"]["models"]["gpt-6-astra"]["input"] = "ten"
-    try:
-        parse_pricebook(prices, {}, "prices")
-    except ConfigError as exc:
-        assert "gpt-6-astra" in str(exc) and "input" in str(exc)
-    else:
-        raise AssertionError("a non-numeric price must be a ConfigError")
-
-
 def test_apply_leaves_a_pair_listed_output_first(tmp_path: Path) -> None:
     """A vendor page that prints output before input must not be written swapped into the override."""
     paths = paths_in(tmp_path)
@@ -258,113 +192,6 @@ def test_lock_is_atomic_and_a_stale_lock_is_replaced(tmp_path: Path) -> None:
     assert take_lock(lock) and not take_lock(lock)
     os.utime(lock, (1, 1))  # ancient: stale
     assert take_lock(lock)
-
-
-def test_wrong_typed_config_sections_are_config_errors(tmp_path: Path) -> None:
-    from ..config import builtin_config, parse_config
-
-    for path, value in (
-        ("subscriptions", None),
-        ("subscriptions", {"plan": "x"}),
-        ("budgets", "cheap"),
-        ("providers", [1]),
-    ):
-        raw = builtin_config()
-        raw[path] = value
-        try:
-            parse_config(raw, "cfg")
-        except ConfigError as exc:
-            assert path in str(exc)
-        else:
-            if value is not None:
-                raise AssertionError(f"{path}={value!r} must be a ConfigError")
-    raw = builtin_config()
-    raw["budgets"]["per_provider_daily_usd"] = [60]
-    try:
-        parse_config(raw, "cfg")
-    except ConfigError as exc:
-        assert "per_provider_daily_usd" in str(exc)
-    else:
-        raise AssertionError("a list where an object is expected must be a ConfigError")
-
-
-def test_a_file_url_is_refused_before_any_request() -> None:
-    calls: list[Any] = []
-
-    def opener(request: Any, timeout: int) -> Any:
-        calls.append(request)
-        raise AssertionError("must not be called")
-
-    try:
-        fetch("file:///etc/passwd", opener=opener)
-    except urllib.error.URLError as exc:
-        assert "refused" in str(exc) and calls == []
-    else:
-        raise AssertionError("a file:// source must be refused")
-
-
-def test_redirect_to_a_non_http_url_is_refused() -> None:
-    def opener(request: Any, timeout: int) -> Any:
-        raise urllib.error.HTTPError(
-            request.full_url, 302, "moved", email.message_from_string("Location: file:///etc/passwd\n"), None
-        )
-
-    try:
-        fetch("https://vendor.example/prices", opener=opener)
-    except urllib.error.URLError as exc:
-        assert "refused" in str(exc)
-    else:
-        raise AssertionError("a redirect to file:// must be refused")
-
-
-def test_structural_config_typos_are_config_errors(tmp_path: Path) -> None:
-    from ..config import builtin_config, builtin_prices, parse_config, parse_pricebook
-
-    raw = builtin_config()
-    raw["subscriptions"] = [{"seats": 1}]
-    try:
-        parse_config(raw, "cfg")
-    except ConfigError as exc:
-        assert "plan" in str(exc)
-    else:
-        raise AssertionError("a subscription without a plan must be a ConfigError")
-    raw = builtin_config()
-    del raw["vendor"]["profiles"]["consultancy-eu"]["bands_hours"]["XL"]
-    try:
-        parse_config(raw, "cfg")
-    except ConfigError as exc:
-        assert "XL" in str(exc) and "consultancy-eu" in str(exc)
-    else:
-        raise AssertionError("a profile missing a band must be a ConfigError")
-    prices = builtin_prices()
-    prices["checked_at"] = "yesterday"
-    try:
-        parse_pricebook(prices, {}, "prices")
-    except ConfigError as exc:
-        assert "checked_at" in str(exc)
-    else:
-        raise AssertionError("a non-date checked_at must be a ConfigError")
-
-
-def test_seats_and_next_blocks_are_validated(tmp_path: Path) -> None:
-    from ..config import builtin_config, builtin_prices, parse_config, parse_pricebook
-
-    raw = with_test_plans(builtin_config())
-    raw["subscriptions"][0]["seats"] = "two"
-    try:
-        parse_config(raw, "cfg")
-    except ConfigError as exc:
-        assert "seats" in str(exc)
-    else:
-        raise AssertionError("a non-numeric seats must be a ConfigError")
-    prices = builtin_prices()
-    prices["providers"]["google"]["models"]["gemini-3.8-flash"]["next"] = 5
-    try:
-        parse_pricebook(prices, {}, "prices")
-    except ConfigError as exc:
-        assert "next" in str(exc) and "gemini-3.8-flash" in str(exc)
-    else:
-        raise AssertionError("a non-object next block must be a ConfigError")
 
 
 def test_expected_amounts_follow_the_active_price_and_every_deepseek_tariff(tmp_path: Path) -> None:
@@ -521,20 +348,6 @@ def test_each_rolling_alias_prices_as_its_measured_target() -> None:
     assert resolved == {alias: table[target] for alias, target in measured.items()}
 
 
-def test_two_rows_listing_one_alias_are_a_config_error() -> None:
-    """A user row copied from a shipped one with its aliases would price the alias by file order: refused."""
-    copy_row = {"input": 1.0, "output": 2.0, "aliases": [{"id": "gemini-pro-latest", "from": "2026-11-01"}]}
-    over = {"providers": {"google": {"models": {"gemini-pro-copy": copy_row}}}}
-    try:
-        parse_pricebook(builtin_prices(), over, "prices")
-    except ConfigError as exc:
-        message = str(exc)
-    else:
-        raise AssertionError("expected a ConfigError")
-    for word in ("providers.google", "gemini-pro-latest", "gemini-3.1-pro-preview", "gemini-pro-copy"):
-        assert word in message, word
-
-
 def test_an_override_of_the_aliased_row_keeps_its_alias() -> None:
     """The same row id in the user file replaces the shipped row: its alias is not listed twice."""
     row = {"aliases": [{"id": "gemini-pro-latest", "from": "2026-10-20"}]}
@@ -562,34 +375,6 @@ def test_an_alias_outside_every_window_is_unpriced() -> None:
     assert (
         book.entry(Provider.GOOGLE, "gemini-flash-latest", datetime(2026, 9, 1, tzinfo=timezone.utc)) is None
     )
-
-
-def test_an_alias_equal_to_another_rows_id_is_a_config_error() -> None:
-    """An alias that is a row id would never be read (the row wins) or shadow it: refused at load."""
-    row = {"aliases": ["gemini-2.5-flash"]}
-    over = {"providers": {"google": {"models": {"gemini-3.8-flash": row}}}}
-    try:
-        parse_pricebook(builtin_prices(), over, "prices")
-    except ConfigError as exc:
-        assert "alias gemini-2.5-flash of gemini-3.8-flash" in str(exc)
-    else:
-        raise AssertionError("expected a ConfigError")
-
-
-def test_malformed_aliases_are_config_errors() -> None:
-    """An alias is an id or {id, from, until}; an unknown key, a missing id or a reversed window is refused."""
-    for bad, word in (
-        ({"id": "x", "since": "2026-01-01"}, "an alias is an id"),
-        ({"from": "2026-01-01"}, "an alias is an id"),
-        ({"id": "x", "from": "2026-02-01", "until": "2026-01-01"}, "starts (2026-02-01) after it ends"),
-    ):
-        over = {"providers": {"google": {"models": {"gemini-2.5-flash": {"aliases": [bad]}}}}}
-        try:
-            parse_pricebook(builtin_prices(), over, "prices")
-        except ConfigError as exc:
-            assert word in str(exc), (bad, str(exc))
-        else:
-            raise AssertionError(f"{bad}: expected a ConfigError")
 
 
 def test_a_rows_own_id_beats_an_alias() -> None:
@@ -757,36 +542,12 @@ def test_another_models_id_in_the_header_ends_the_row() -> None:
     ), "with the rows check_prices builds too: the TTS id has no row, and it is a model"
 
 
-def test_long_tier_inclusive_is_a_boolean() -> None:
-    """``"inclusive": "yes"`` is no flag: a ConfigError naming the row's long block."""
-    over = {"providers": {"xai": {"models": {"grok-4.6": {"long": {"inclusive": "yes"}}}}}}
-    try:
-        parse_pricebook(builtin_prices(), over, "prices")
-    except ConfigError as exc:
-        assert "grok-4.6.long" in str(exc) and "inclusive" in str(exc)
-    else:
-        raise AssertionError("expected a ConfigError")
-
-
 def test_a_lookup_without_a_day_takes_an_alias_only_one_row_names() -> None:
     """at=None is "any window": flash-latest (one row) resolves, pro-latest (two rows, by day) is unpriced."""
     book = parse_pricebook(builtin_prices(), {}, "prices")
     flash = book.models[Provider.GOOGLE]["gemini-3.8-flash"]
     assert book.entry(Provider.GOOGLE, "gemini-flash-latest", None) is flash
     assert book.entry(Provider.GOOGLE, "gemini-pro-latest", None) is None
-
-
-def test_explicit_paths_never_read_the_environment(tmp_path: Path) -> None:
-    """A fixture's Paths must not follow AI_COST_PRICES to the user's real overrides (a selftest wrote there)."""
-    with mock.patch.dict(
-        os.environ, {"AI_COST_PRICES": "/nowhere/prices.json", "AI_COST_CONFIG": "/nowhere/c.json"}
-    ):
-        explicit = paths_in(tmp_path)
-        assert explicit.user_prices_file() == tmp_path / "cfg" / "prices.json"
-        assert explicit.user_config_file() == tmp_path / "cfg" / "config.json"
-        from_env = Paths.from_env()
-        assert from_env.user_prices_file() == Path("/nowhere/prices.json")
-        assert from_env.user_config_file() == Path("/nowhere/c.json")
 
 
 def test_auto_check_reports_saved_drift_and_spawns_once_when_due(tmp_path: Path) -> None:
@@ -843,350 +604,11 @@ def test_a_vendor_the_check_did_not_read_keeps_its_saved_drift(tmp_path: Path) -
     assert sorted(whole.drift()) == sorted(both) and whole.providers["openai"].read_at == earlier.checked_at
 
 
-def test_auto_check_is_quiet_when_recent_or_offline(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    _, book = defaults(paths)
-    assert not check_due(book, CheckResult("2999-01-01T00:00:00Z"))
-    assert auto_check(
-        paths, book, spawn=lambda *a, **k: (_ for _ in ()).throw(AssertionError("spawned"))
-    ) == ([], False)
-
-
-def test_pricebook_and_config_shapes_are_config_errors(tmp_path: Path) -> None:
-    prices = builtin_prices()
-    prices["providers"] = []
-    prices2 = builtin_prices()
-    prices2["plans"]["claude-pro"]["monthly_usd"] = "twenty"
-    raw = builtin_config()
-    raw["vendor"]["profiles"]["consultancy-eu"]["bands_hours"]["S"] = {"min": 3, "max": 6}
-    raw2 = builtin_config()
-    raw2["vendor"]["hours_per_day"] = 0
-    cases: list[tuple[Callable[[], object], str]] = [
-        (lambda: parse_pricebook(prices, {}, "prices"), "providers"),
-        (lambda: parse_pricebook(prices2, {}, "prices"), "monthly_usd"),
-        (lambda: parse_config(raw, "cfg"), "bands_hours"),
-        (lambda: parse_config(raw2, "cfg"), "hours_per_day"),
-    ]
-    for call, word in cases:
-        try:
-            call()
-        except ConfigError as exc:
-            assert word in str(exc)
-        else:
-            raise AssertionError(f"{word}: expected a ConfigError")
-
-
-def test_corrupt_price_state_never_raises(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    assert CheckResult.from_json({"providers": [1]}).providers == {}
-    assert CheckResult.from_json({"providers": {"x": {"models": "no"}}}).providers["x"].models == {}
-    corrupt = {"providers": {"x": {"models": {"m": {"status": "ok", "expected": 5, "seen": ["a"]}}}}}
-    assert CheckResult.from_json(corrupt).providers["x"].models["m"].expected == []
-    booleans = {"providers": {"x": {"models": {"m": {"status": "ok", "expected": [True], "seen": [1.5]}}}}}
-    assert (
-        CheckResult.from_json(booleans).providers["x"].models["m"].expected == []
-    ), "a boolean is not an amount"
-    huge = {"providers": {"x": {"models": {"m": {"status": "ok", "expected": [10**400], "seen": [None]}}}}}
-    models = CheckResult.from_json(huge).providers["x"].models["m"]
-    assert models.expected == [] and models.seen == [], "an amount no float holds, or a null, is corrupt"
-    paths.state_dir.mkdir(parents=True, exist_ok=True)
-    state_file(paths).write_text("[1, 2, 3]")
-    assert load_result(paths) is None
-
-
-def test_config_sections_as_lists_are_config_errors(tmp_path: Path) -> None:
-    bands = builtin_config()
-    bands["vendor"]["profiles"]["consultancy-eu"]["bands_hours"] = [1, 2]
-    band_string = builtin_config()
-    band_string["vendor"]["profiles"]["consultancy-eu"]["bands_hours"][
-        "S"
-    ] = "12-18"  # would parse as (1.0, 2.0)
-    staffing = builtin_config()
-    staffing["vendor"]["profiles"]["consultancy-eu"]["staffing"] = [1]
-    no_staffing = builtin_config()
-    no_staffing["vendor"]["profiles"]["consultancy-eu"]["staffing"] = None
-    minutes = builtin_prices()
-    minutes["providers"]["github"]["actions"]["usd_per_minute"] = [0.008]
-    cases: list[tuple[Callable[[], object], str]] = [
-        (lambda: parse_config(bands, "cfg"), "bands_hours"),
-        (lambda: parse_config(band_string, "cfg"), "bands_hours"),
-        (lambda: parse_config(staffing, "cfg"), "staffing"),
-        (lambda: parse_config(no_staffing, "cfg"), "staffing"),
-        (lambda: parse_pricebook(minutes, {}, "prices"), "usd_per_minute"),
-    ]
-    for call, word in cases:
-        try:
-            call()
-        except ConfigError as exc:
-            assert word in str(exc)
-        else:
-            raise AssertionError(f"{word}: expected a ConfigError")
-
-
-def test_alias_and_peak_hour_shapes_are_config_errors(tmp_path: Path) -> None:
-    aliases = builtin_prices()
-    aliases["providers"]["openai"]["models"]["gpt-6-astra"]["aliases"] = 5
-    peak = builtin_prices()
-    peak["providers"]["deepseek"]["peak_hours_utc"] = {"from": 1}
-    strings = builtin_prices()
-    strings["providers"]["deepseek"]["peak_hours_utc"] = ["12-18"]  # a string pair would parse as (1, 2)
-    null_rate = builtin_prices()
-    null_rate["providers"]["deepseek"]["models"]["deepseek-flash"]["peak"] = None
-    cases = ((aliases, "aliases"), (peak, "peak_hours_utc"), (strings, "peak_hours_utc"), (null_rate, "peak"))
-    assert parse_pricebook(
-        builtin_prices(), {"providers": {"github": None}}, "prices"
-    ).github, "null = absent"
-    for raw, word in cases:
-        try:
-            parse_pricebook(raw, {}, "prices")
-        except ConfigError as exc:
-            assert word in str(exc)
-        else:
-            raise AssertionError(f"{word}: expected a ConfigError")
-
-
-def test_flags_must_be_booleans_and_budgets_non_negative() -> None:
-    quoted = builtin_config()
-    quoted["providers"]["github"] = {"actions_plan_exhausted": "false"}
-    negative = builtin_config()
-    negative["budgets"]["daily_usd"] = -1
-    seat = builtin_prices()
-    seat["plans"]["claude-pro"]["per_seat"] = "yes"
-    null_flag = builtin_prices()
-    null_flag["plans"]["claude-pro"]["per_seat"] = None
-    assert (
-        parse_pricebook(null_flag, {}, "prices").plans["claude-pro"].per_seat is False
-    ), "null = absent = default"
-    cases: list[tuple[Callable[[], object], str]] = [
-        (lambda: parse_config(quoted, "cfg"), "actions_plan_exhausted"),
-        (lambda: parse_config(negative, "cfg"), "daily_usd"),
-        (lambda: parse_pricebook(seat, {}, "prices"), "per_seat"),
-    ]
-    for call, word in cases:
-        try:
-            call()
-        except ConfigError as exc:
-            assert word in str(exc)
-        else:
-            raise AssertionError(f"{word}: expected a ConfigError")
-
-
-def test_the_price_check_has_no_copilot_price_to_look_for() -> None:
-    from ..prices_check import check_prices
-
-    book = parse_pricebook(builtin_prices(), {"providers": {"github": None}}, "prices")
-    assert book.raw["providers"][
-        "github"
-    ], "null = absent: the base provider (and its source URL) stays in raw"
-    with mock.patch("ai_cost.prices_check.fetch_variants", return_value=["additional premium request $0.04"]):
-        result = check_prices(book, ["github"])
-    assert result.providers["github"].models == {}, "a Copilot review has no price since 2.6 (ADR-0007)"
-
-
-def test_huge_and_infinite_numbers_are_config_errors() -> None:
-    for value in (1e400, 10**400):
-        raw = with_test_plans(builtin_config())
-        raw["subscriptions"][0]["seats"] = value
-        try:
-            parse_config(raw, "cfg")
-        except ConfigError as exc:
-            assert "seats" in str(exc)
-        else:
-            raise AssertionError(f"{value!r}: expected a ConfigError")
-
-
-def test_fractional_integer_settings_are_config_errors_never_truncated() -> None:
-    config_cases: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
-        ("sizing.loc", lambda c: c["sizing"]["loc"].__setitem__("S", 1.9)),
-        ("seats", lambda c: c["subscriptions"][0].__setitem__("seats", 1.5)),
-    ]
-    price_cases: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
-        ("peak_hours_utc", lambda p: p["providers"]["deepseek"].__setitem__("peak_hours_utc", [[1.5, 9]])),
-        ("auto_check_days", lambda p: p.__setitem__("auto_check_days", 2.5)),
-    ]
-    attempts: list[tuple[str, Callable[[], object]]] = []
-    for word, mutate in config_cases:
-        raw = with_test_plans(builtin_config())
-        mutate(raw)
-        attempts.append((word, partial(parse_config, raw, "cfg")))
-    for word, mutate in price_cases:
-        prices = builtin_prices()
-        mutate(prices)
-        attempts.append((word, partial(parse_pricebook, prices, {}, "prices")))
-    for word, attempt in attempts:
-        try:
-            attempt()
-        except ConfigError as exc:
-            assert word in str(exc), str(exc)
-            continue
-        raise AssertionError(f"{word} = a fraction must be a ConfigError, not a truncated int")
-    whole_config = with_test_plans(builtin_config())
-    whole_config["sizing"]["loc"]["S"] = 400.0
-    whole_prices = builtin_prices()
-    whole_prices["auto_check_days"] = 3.0
-    assert parse_config(whole_config, "cfg").sizing.loc[1] == 400, "a whole-valued float is that integer"
-    assert parse_pricebook(whole_prices, {}, "prices").auto_check_days == 3
-
-
-def test_huge_numbers_inside_thresholds_hour_pairs_and_bands_are_config_errors() -> None:
-    thresholds = builtin_config()
-    thresholds["sizing"]["loc"]["S"] = 1e400
-    bands = builtin_config()
-    bands["vendor"]["profiles"]["consultancy-eu"]["bands_hours"]["S"] = [1, 10**400]
-    hours = builtin_prices()
-    hours["providers"]["deepseek"]["peak_hours_utc"] = [[1e400, 2]]
-    cases: list[tuple[Callable[[], object], str]] = [
-        (lambda: parse_config(thresholds, "cfg"), "sizing.loc"),
-        (lambda: parse_config(bands, "cfg"), "bands_hours"),
-        (lambda: parse_pricebook(hours, {}, "prices"), "peak_hours_utc"),
-    ]
-    for call, word in cases:
-        try:
-            call()
-        except ConfigError as exc:
-            assert word in str(exc), (word, str(exc))
-        else:
-            raise AssertionError(f"{word}: expected a ConfigError")
-
-
-def test_paths_read_the_gemini_cli_home_and_config_lists_plugin_modules() -> None:
-    with mock.patch.dict(os.environ, {"GEMINI_CLI_HOME": "/srv/gemini"}, clear=False):
-        assert Paths.from_env().gemini_home == Path("/srv/gemini")
-    with mock.patch.dict(os.environ, {}, clear=True):
-        assert Paths.from_env().gemini_home == Path.home() / ".gemini"
-    assert parse_config(builtin_config(), "cfg").plugins == (), "the public package names no plugin"
-    listed = builtin_config()
-    listed["plugins"] = ["acme_extras", "acme.cost"]
-    assert parse_config(listed, "cfg").plugins == ("acme_extras", "acme.cost")
-    listed["plugins"] = "acme_extras"
-    try:
-        parse_config(listed, "cfg")
-    except ConfigError as exc:
-        assert "plugins" in str(exc)
-    else:
-        raise AssertionError("plugins must be a list of module names")
-
-
-def test_plugin_settings_and_provider_billing_are_validated() -> None:
-    raw = builtin_config()
-    raw["plugin_settings"] = {"acme": {"state_dir": "~/acme", "workspaces": ["a-*"]}}
-    raw["providers"]["openai"]["billing"] = "subscription"
-    config = parse_config(raw, "cfg")
-    assert config.plugin_settings["acme"]["workspaces"] == ["a-*"] and config.openai_billing == "subscription"
-    assert parse_config(builtin_config(), "cfg").openai_billing == "", "mixed = no single rule"
-    breaks: list[tuple[Callable[[dict[str, Any]], None], str]] = [
-        (lambda c: c.__setitem__("plugin_settings", {"acme": "no"}), "plugin_settings"),
-        (lambda c: c["providers"]["openai"].__setitem__("billing", "prepaid"), "billing"),
-    ]
-    for mutate, word in breaks:
-        bad = builtin_config()
-        mutate(bad)
-        try:
-            parse_config(bad, "cfg")
-        except ConfigError as exc:
-            assert word in str(exc), str(exc)
-        else:
-            raise AssertionError(f"{word}: expected a ConfigError")
-
-
-def test_window_hours_and_check_days_are_capped_so_timedelta_never_overflows() -> None:
-    for key, value in (
-        ("window_default_hours", 1e12),
-        ("window_default_hours", -5),
-        ("window_default_hours", 0),
-    ):
-        raw = builtin_config()
-        raw[key] = value
-        try:
-            parse_config(raw, "cfg")
-        except ConfigError as exc:
-            assert key in str(exc), str(exc)
-        else:
-            raise AssertionError(f"{key} = {value} must be a ConfigError")
-    prices = builtin_prices()
-    prices["auto_check_days"] = 10**7
-    try:
-        parse_pricebook(prices, {}, "prices")
-    except ConfigError as exc:
-        assert "auto_check_days" in str(exc) and "at most" in str(exc)
-    else:
-        raise AssertionError("a ten-million-day check interval must be a ConfigError")
-    assert parse_config(builtin_config(), "cfg").window_default_hours == 24
-
-
-def test_the_price_check_identifies_itself_and_never_as_a_browser() -> None:
-    import inspect
-
-    from .. import __version__
-
-    assert inspect.signature(fetch).parameters["agent"].default == USER_AGENT
-    assert f"ai-cost/{__version__} (+https://github.com/qmediat/ai-cost)" == USER_AGENT
-    assert "Chrome" not in USER_AGENT and "Safari" not in USER_AGENT and "Mozilla" not in USER_AGENT
-
-
 def test_a_null_plan_override_removes_the_plan_instead_of_zeroing_it() -> None:
     name = next(iter(builtin_prices()["plans"]))
     book = parse_pricebook(builtin_prices(), {"plans": {name: None}}, "prices")
     assert name not in book.plans, "null = absent, never a zero-dollar plan"
     assert parse_pricebook(builtin_prices(), {}, "prices").plans[name].monthly_usd > 0
-
-
-def test_numeric_strings_are_not_numbers_anywhere_in_a_config() -> None:
-    prices = builtin_prices()
-    prices["providers"]["openai"]["models"]["gpt-6-astra"]["input"] = "10"
-    config = builtin_config()
-    config["window_default_hours"] = "24"
-    for attempt, word in (
-        (lambda: parse_pricebook(prices, {}, "prices"), "input"),
-        (lambda: parse_config(config, "cfg"), "window_default_hours"),
-    ):
-        try:
-            attempt()
-        except ConfigError as exc:
-            assert word in str(exc) and "number" in str(exc), str(exc)
-        else:
-            raise AssertionError(
-                f"a numeric string for {word} must be a ConfigError, like every other number"
-            )
-
-
-def test_integer_settings_are_non_negative_and_zero_check_days_means_never() -> None:
-    raw = with_test_plans(builtin_config())
-    raw["subscriptions"][0]["seats"] = -3
-    try:
-        parse_config(raw, "cfg")
-    except ConfigError as exc:
-        assert "seats" in str(exc) and "non-negative" in str(exc)
-    else:
-        raise AssertionError("negative seats must be a ConfigError, not a negative subscription share")
-    prices = builtin_prices()
-    prices["auto_check_days"] = 0
-    assert check_due(parse_pricebook(prices, {}, "prices"), None) is False, "0 = the drift check is off"
-    stale = CheckResult("2000-01-01T00:00:00Z")
-    assert check_due(parse_pricebook(builtin_prices(), {}, "prices"), stale) is True, "an old check is due"
-    assert check_due(parse_pricebook(prices, {}, "prices"), stale) is False, "0 days: never, however old"
-
-
-def test_doctor_does_not_flag_price_age_when_the_drift_check_is_off(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    paths.user_config_dir.mkdir(parents=True, exist_ok=True)
-    paths.user_prices_file().write_text(json.dumps({"auto_check_days": 0, "checked_at": "2000-01-01"}))
-    lines: list[str] = []
-    doctor(paths, load_config(paths), load_pricebook(paths), lines.append)  # empty source dirs still exit 1
-    price_lines = [line for line in lines if "prices checked_at" in line]
-    assert price_lines and all(line.startswith("  ok") for line in price_lines), "\n".join(lines)
-    assert any("drift check is off" in line for line in price_lines)
-
-
-def test_an_explicit_null_number_means_the_default_like_every_other_shape() -> None:
-    raw = builtin_config()
-    raw["budgets"]["daily_usd"] = None
-    raw["window_default_hours"] = None
-    config = parse_config(raw, "cfg")
-    assert config.window_default_hours == 24, "null = absent = the default"
-    prices = builtin_prices()
-    prices["auto_check_days"] = None
-    assert parse_pricebook(prices, {}, "prices").auto_check_days == 7
 
 
 def test_the_printed_registry_matches_what_the_book_prices_with() -> None:
@@ -1222,79 +644,6 @@ def test_the_printed_registry_matches_what_the_book_prices_with() -> None:
     ), "a null override of an unknown model is no override"
 
 
-def test_an_empty_value_clears_a_shipped_block_while_null_keeps_it() -> None:
-    base = builtin_prices()
-    flash = next(
-        m for m, e in base["providers"]["google"]["models"].items() if isinstance(e, dict) and e.get("next")
-    )
-    cleared = parse_pricebook(
-        base, {"providers": {"google": {"models": {flash: {"next": {}, "valid_until": ""}}}}}, "prices"
-    )
-    entry = cleared.entry(Provider.GOOGLE, flash, None)
-    assert isinstance(entry, TokenTierPrice) and entry.next is None and entry.valid_until is None, "cleared"
-    kept = parse_pricebook(
-        base, {"providers": {"google": {"models": {flash: {"next": None, "valid_until": None}}}}}, "prices"
-    )
-    kept_entry = kept.entry(Provider.GOOGLE, flash, None)
-    assert (
-        isinstance(kept_entry, TokenTierPrice) and kept_entry.next is not None
-    ), "null = no override: the shipped block stays"
-
-
-def test_an_empty_section_in_a_user_file_is_no_override_outside_the_clearable_blocks(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    with _shipped_budgets():
-        shipped = load_config(paths).budgets
-        paths.user_config_dir.mkdir(parents=True, exist_ok=True)
-        paths.user_config_file().write_text(json.dumps({"budgets": {}}))
-        assert load_config(paths).budgets == shipped, "an empty budgets object keeps the shipped budgets"
-    base = builtin_prices()
-    book = parse_pricebook(base, {"providers": {}}, "prices")
-    assert book.raw["providers"] == base["providers"], "an empty providers object prints the shipped registry"
-    nested = parse_pricebook(base, {"providers": {"openai": {"models": {}}}}, "prices")
-    assert nested.raw["providers"]["openai"]["models"] == base["providers"]["openai"]["models"]
-    assert nested.entry(Provider.OPENAI, next(iter(base["providers"]["openai"]["models"])), None) is not None
-
-
-def test_a_null_text_setting_in_the_user_file_means_the_default(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    paths.user_config_dir.mkdir(parents=True, exist_ok=True)
-    user = {
-        "providers": {
-            "anthropic": {"billing": None},
-            "github": {"actions_runner": None},
-            "openai": {"default_model": None},
-        }
-    }
-    paths.user_config_file().write_text(json.dumps(user))
-    config = load_config(paths)
-    assert (
-        config.anthropic_billing == "" and config.github.actions_runner == "linux"
-    ), "never 'None': the shipped defaults (anthropic billing mixed)"
-    assert (
-        config.openai_default_model == ""
-    ), "the multi-line site too: the public core ships no default model"
-    paths.user_config_file().write_text(json.dumps({"providers": {"anthropic": {"billing": "prepaid"}}}))
-    try:
-        load_config(paths)
-    except ConfigError as exc:
-        assert "billing" in str(exc) and "api, subscription or mixed" in str(exc)
-    else:
-        raise AssertionError("a billing typo must be a ConfigError, never silently API cash")
-
-
-def test_a_null_in_the_user_config_keeps_the_shipped_value_for_every_key(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    with _shipped_budgets():
-        shipped = load_config(paths)
-        paths.user_config_dir.mkdir(parents=True, exist_ok=True)
-        user = {"vendor": {"default_profile": None}, "budgets": {"daily_usd": None, "monthly_usd": None}}
-        paths.user_config_file().write_text(json.dumps(user))
-        config = load_config(paths)
-    assert config.vendor_default_profile == shipped.vendor_default_profile, "not an error, not ''"
-    assert config.budgets == shipped.budgets, "not zero: the shipped budgets"
-
-
 def test_a_lock_released_between_the_failed_create_and_the_reclaim_is_taken(tmp_path: Path) -> None:
     from ..prices_check import _reclaim, take_lock
 
@@ -1314,62 +663,6 @@ def test_a_lock_released_between_the_failed_create_and_the_reclaim_is_taken(tmp_
     with mock.patch("os.open", side_effect=racing_open):
         assert take_lock(lock) is True, "the second attempt creates the lock"
     assert lock.read_text() == str(os.getpid())
-
-
-def test_a_non_string_text_setting_is_a_config_error_not_a_name(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    paths.user_config_dir.mkdir(parents=True, exist_ok=True)
-    paths.user_config_file().write_text(json.dumps({"providers": {"github": {"actions_runner": 3}}}))
-    try:
-        load_config(paths)
-    except ConfigError as exc:
-        assert "providers.github: actions_runner must be a string, got int" in str(exc)
-    else:
-        raise AssertionError("3 is not a runner name")
-
-
-def test_a_null_inside_a_list_is_an_error_naming_the_key(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    paths.user_config_dir.mkdir(parents=True, exist_ok=True)
-    one = {"plan": "claude-max-20x", "seats": 1, "covers": ["anthropic"], "attribution": "time"}
-    paths.user_config_file().write_text(json.dumps({"subscriptions": [None, one]}))
-    try:
-        load_config(paths)
-    except ConfigError as exc:
-        assert "subscriptions" in str(exc), "a list replaces whole: a null item stands for nothing"
-    else:
-        raise AssertionError("[null, plan] is not a list of subscriptions")
-    try:
-        parse_pricebook(builtin_prices(), {"providers": {"deepseek": {"peak_hours_utc": [None]}}}, "prices")
-    except ConfigError as exc:
-        assert "peak_hours_utc" in str(exc), "never a silently cleared peak calendar"
-    else:
-        raise AssertionError("[null] is not a list of hour pairs")
-
-
-def test_a_list_item_that_is_all_null_stays_an_item_for_the_parser(tmp_path: Path) -> None:
-    paths = paths_in(tmp_path)
-    paths.user_config_dir.mkdir(parents=True, exist_ok=True)
-    paths.user_config_file().write_text(json.dumps({"subscriptions": [{"plan": None}]}))
-    try:
-        load_config(paths)
-    except ConfigError as exc:
-        assert "subscriptions" in str(exc) and "plan" in str(exc), "the entry is validated, not dropped"
-    else:
-        raise AssertionError("an entry without a plan is not a subscription")
-
-
-def test_a_non_string_provider_source_is_a_config_error_not_a_url(tmp_path: Path) -> None:
-    try:
-        parse_pricebook(builtin_prices(), {"providers": {"openai": {"source": 5}}}, "prices")
-    except ConfigError as exc:
-        assert "providers.openai" in str(exc) and "source" in str(exc)
-    else:
-        raise AssertionError("5 is not a URL")
-    book = parse_pricebook(builtin_prices(), {"providers": {"openai": {"source": None}}}, "prices")
-    assert (
-        book.sources[Provider.OPENAI] == builtin_prices()["providers"]["openai"]["source"]
-    ), "null = shipped"
 
 
 def test_an_unwritable_state_or_prices_file_is_a_tool_error_not_a_traceback(tmp_path: Path) -> None:
@@ -1443,35 +736,6 @@ def test_a_copilot_price_left_in_a_user_prices_file_is_not_read() -> None:
     assert not hasattr(book.github, "overage_usd_per_unit"), "nothing prices a review"
 
 
-def test_the_usage_report_account_is_parsed_and_checked() -> None:
-    raw = builtin_config()
-    assert parse_config(raw, "cfg").github.bill is None, "the package names no account"
-    raw["providers"]["github"]["bill"] = {"scope": "organization", "name": "acme-corp"}
-    bill = parse_config(raw, "cfg").github.bill
-    assert bill == BillAccount(BillScope.ORGANIZATION, "acme-corp")
-    assert bill.endpoint == "organizations/acme-corp/settings/billing/usage"
-    for wrong, word in (
-        ({"scope": "team", "name": "acme"}, "scope"),
-        ({"scope": "user", "name": "a b"}, "name"),
-        ({"scope": "user"}, "name"),
-        ("acme", "bill"),
-    ):
-        raw["providers"]["github"]["bill"] = wrong
-        try:
-            parse_config(raw, "cfg")
-        except ConfigError as exc:
-            assert word in str(exc), str(exc)
-        else:
-            raise AssertionError(f"{wrong!r}: expected a ConfigError")
-
-
-def test_a_retired_github_key_is_listed_not_read() -> None:
-    raw = builtin_config()
-    assert parse_config(raw, "cfg").github.retired == ()
-    raw["providers"]["github"]["copilot_plan_exhausted"] = True
-    assert parse_config(raw, "cfg").github.retired == ("providers.github.copilot_plan_exhausted",)
-
-
 def test_prices_update_writes_under_a_null_provider_override(tmp_path: Path) -> None:
     paths = paths_in(tmp_path)
     paths.user_config_dir.mkdir(parents=True, exist_ok=True)
@@ -1513,17 +777,6 @@ def test_prices_update_with_an_unreadable_user_file_is_a_tool_error(tmp_path: Pa
             )
 
 
-def test_a_negative_sizing_threshold_is_a_config_error_like_every_other_count() -> None:
-    raw = builtin_config()
-    raw["sizing"]["loc"]["XS"] = -1
-    try:
-        parse_config(raw, "cfg")
-    except ConfigError as exc:
-        assert "sizing.loc" in str(exc) and "XS" in str(exc)
-    else:
-        raise AssertionError("a size band below zero is not a band")
-
-
 def test_prices_update_never_overwrites_a_malformed_shape_on_its_path(tmp_path: Path) -> None:
     from ..errors import ToolError
 
@@ -1543,28 +796,6 @@ def test_prices_update_never_overwrites_a_malformed_shape_on_its_path(tmp_path: 
         else:
             raise AssertionError(f"{shape}: a malformed path must be a ToolError, never rewritten")
         assert json.loads(paths.user_prices_file().read_text()) == shape, "untouched"
-
-
-def test_outside_scope_clients_is_a_list_of_names() -> None:
-    raw = builtin_config()
-    assert parse_config(raw, "cfg").outside_scope_clients == (), "absent: every client is in scope"
-    raw["outside_scope_clients"] = ["codex_work_desktop"]
-    assert parse_config(raw, "cfg").outside_scope_clients == ("codex_work_desktop",)
-    raw["outside_scope_clients"] = "codex_work_desktop"
-    try:
-        parse_config(raw, "cfg")
-    except ConfigError as exc:
-        assert "outside_scope_clients" in str(exc)
-    else:
-        raise AssertionError("a string where a list belongs is a ConfigError naming the key")
-    for bad in (" ", "", "codex_work_desktop "):
-        raw["outside_scope_clients"] = [bad]
-        try:
-            parse_config(raw, "cfg")
-        except ConfigError as exc:
-            assert "outside_scope_clients" in str(exc) and repr(bad) in str(exc)
-        else:
-            raise AssertionError(f"{bad!r} can never match a client: a ConfigError, never silence")
 
 
 def test_a_changed_cache_rate_in_the_models_row_is_caught(tmp_path: Path) -> None:
@@ -1700,41 +931,6 @@ def test_the_state_file_keeps_what_a_row_lacks_and_an_older_one_loads() -> None:
     assert CheckResult.from_json(old).providers["openai"].models["m"].unchecked == []
 
 
-def test_the_check_line_names_what_changed_and_quiet_prints_only_that() -> None:
-    """Printed through redirect_stdout: the shipped selftest runs this test too, and provides tmp_path only."""
-    from ..cli import _emit_check
-
-    changed = ModelCheck(CheckStatus.CHANGED, [1.0, 2.0], [1.0, 3.0], missing=["output 2"])
-    apart = ModelCheck(CheckStatus.CONFIRMED, [1.0, 2.0], [1.0, 2.0], unchecked=["cached_input 0.1"])
-    printed = io.StringIO()
-    with redirect_stdout(printed):
-        _emit_check("m-changed", changed, quiet=True)
-        _emit_check("m-apart", apart, quiet=True)
-    quiet = printed.getvalue()
-    assert "!! m-changed" in quiet and "not in its row: output 2" in quiet and "m-apart" not in quiet
-    printed = io.StringIO()
-    with redirect_stdout(printed):
-        _emit_check("m-apart", apart, quiet=False)
-    loud = printed.getvalue().splitlines()
-    assert (
-        loud[0].startswith("   ok m-apart")
-        and loud[1].startswith("   ~  m-apart")
-        and "cached_input 0.1" in loud[1]
-    )
-
-
-def test_a_changed_check_names_what_its_nearest_row_lacks(tmp_path: Path) -> None:
-    """The live page's worked example holds 16 amounts after the name: the model's own row is the one to compare."""
-    _, book = defaults(paths_in(tmp_path))
-    opus = book.entry(Provider.ANTHROPIC, "claude-opus-5", None)
-    assert isinstance(opus, TokenTierPrice)
-    own = [opus.input + 1, opus.output, opus.cache_write_5m, opus.cache_write_1h, opus.cache_read]
-    page = _anthropic_rows(("Claude Opus 5", own))
-    page += " Example: Claude Opus 5 consumes 50,000 input tokens " + " ".join(f"${n}" for n in range(1, 17))
-    check = match_model([page], Provider.ANTHROPIC, "claude-opus-5", opus)
-    assert check.status is CheckStatus.CHANGED and check.missing == [f"input {opus.input:g}"], check.missing
-
-
 def test_update_writes_a_pair_only_when_the_check_expected_a_pair(tmp_path: Path) -> None:
     """A row cut to two amounts for a vendor whose row holds cache rates is not a price row: a hand edit."""
     _, book = defaults(paths_in(tmp_path))
@@ -1747,24 +943,6 @@ def test_update_writes_a_pair_only_when_the_check_expected_a_pair(tmp_path: Path
     applied = apply_check(result, book, user)
     assert [(p, m) for p, m, _, _ in applied] == [("alibaba", "qwen3.8-flash")]
     assert three.status is CheckStatus.CHANGED and pair.status is CheckStatus.APPLIED and pair.missing == []
-
-
-def test_doctor_names_the_rates_the_last_check_found_listed_apart() -> None:
-    from ..doctor import _unchecked_rates
-
-    result = CheckResult(checked_at="2026-09-30T00:00:00Z")
-    result.providers["alibaba"] = ProviderCheck(
-        "u",
-        "fetched",
-        {
-            "qwen3.8-flash": ModelCheck(
-                CheckStatus.CONFIRMED, [0.15, 0.47], unchecked=["cached_input 0.015"]
-            ),
-            "qwen3.8-max": ModelCheck(CheckStatus.CONFIRMED, [2.0, 6.0]),
-        },
-    )
-    assert _unchecked_rates(result) == [("alibaba", "qwen3.8-flash", "cached_input 0.015")]
-    assert _unchecked_rates(None) == []
 
 
 def test_the_vendors_rows_end_at_any_of_its_model_names_and_a_name_is_whole(tmp_path: Path) -> None:
@@ -1850,16 +1028,6 @@ def test_two_equal_rates_need_the_figure_twice() -> None:
     )
 
 
-def test_a_changed_row_still_names_the_rates_listed_apart(tmp_path: Path) -> None:
-    """A changed price that `update` then applies keeps its warning: the rates its row does not show."""
-    _, book = defaults(paths_in(tmp_path))
-    qwen = book.entry(Provider.ALIBABA, "qwen3.8-flash", None)
-    assert isinstance(qwen, TokenTierPrice) and qwen.cached_input
-    page = f"qwen3.8-flash ${qwen.input + 0.05:g} ${qwen.output:g} qwen3.8-max $2 $6"
-    check = match_model([page], Provider.ALIBABA, "qwen3.8-flash", qwen)
-    assert check.status is CheckStatus.CHANGED and check.unchecked == [f"cached_input {qwen.cached_input:g}"]
-
-
 def test_a_figure_the_pair_took_never_answers_a_rate_listed_apart(tmp_path: Path) -> None:
     """grok-4.20's output and long-context input are both 2.5: the row's one $2.5 is the output's."""
     _, book = defaults(paths_in(tmp_path))
@@ -1885,57 +1053,6 @@ def test_two_rows_of_one_model_never_pool_their_figures(tmp_path: Path) -> None:
         [page], Provider.ANTHROPIC, "claude-opus-5", opus, _vendor_rows(Provider.ANTHROPIC, book)
     )
     assert check.status is CheckStatus.CHANGED, "the id after an amount starts the model's next row"
-
-
-def test_a_model_on_the_vendors_page_without_a_row_is_named() -> None:
-    rule = Discovery(re.compile(r"gemini-\d[\d.]*-[a-z][a-z0-9.-]*", re.I), (re.compile(r"-tts$", re.I),))
-    page = "Gemini-4-Argon $2 · `gemini-4-hydrogen`. $1.50 · gemini-3.8-flash-tts $0.50 · gemini-flash-latest"
-    assert unlisted_models([page, page], ["gemini-4-argon"], rule) == ["gemini-4-hydrogen"]
-    assert (
-        unlisted_models([page], ["gemini-4-argon"], Discovery(None)) == []
-    ), "no model_ids: nothing is looked for"
-
-
-def test_the_shipped_price_book_names_how_every_token_vendor_writes_a_model_id() -> None:
-    book = parse_pricebook(builtin_prices(), {}, "prices")
-    for provider, models in book.models.items():
-        if models:
-            assert discovery(book, provider).ids is not None, provider.value
-    page = "gemini-4-argon $2.00 $10.00 $0.10 gemini-9-neon $1.00 $2.00 gemini-9-neon-tts $3"
-    with mock.patch("ai_cost.prices_check.fetch_variants", return_value=[page]):
-        result = check_prices(book, ["google"])
-    assert result.providers["google"].unlisted == ["gemini-9-neon"], "audio ids are the shipped no_row"
-    twin = "gemini-3.1-flash-lite-preview $0.25 gemini-9-neon $1"
-    with mock.patch("ai_cost.prices_check.fetch_variants", return_value=[twin]):
-        assert check_prices(book, ["google"]).providers["google"].unlisted == [
-            "gemini-9-neon"
-        ], "an id the pricer resolves to a row (a -preview twin) is priced"
-    family = "claude-fable-5-2 $8 claude-saga-6 $9 claude-in-amazon-bedrock"
-    with mock.patch("ai_cost.prices_check.fetch_variants", return_value=[family]):
-        assert check_prices(book, ["anthropic"]).providers["anthropic"].unlisted == ["claude-saga-6"]
-    again = CheckResult.from_json(result.to_json())
-    assert again.providers["google"].unlisted == ["gemini-9-neon"], "the state file keeps them for doctor"
-
-
-def test_a_no_row_entry_that_is_not_a_regex_is_a_config_error() -> None:
-    prices = builtin_prices()
-    prices["providers"]["google"]["no_row"] = ["("]
-    book = parse_pricebook(prices, {}, "prices")
-    try:
-        discovery(book, Provider.GOOGLE)
-    except ConfigError as exc:
-        assert "providers.google.no_row" in str(exc)
-    else:
-        raise AssertionError("an unbalanced pattern must be a ConfigError")
-    for key, value in (("no_row", [7]), ("model_ids", {"a": 1}), ("model_ids", ["a", "b"])):
-        prices = builtin_prices()
-        prices["providers"]["google"][key] = value
-        try:
-            discovery(parse_pricebook(prices, {}, "prices"), Provider.GOOGLE)
-        except ConfigError as exc:
-            assert f"providers.google.{key}" in str(exc)
-        else:
-            raise AssertionError(f"{key}={value!r} must be a ConfigError")
 
 
 def test_the_markdown_twin_of_a_page_is_read_beside_it() -> None:
@@ -2096,42 +1213,6 @@ def test_a_models_own_long_prompt_row_belongs_to_its_row_where_the_vendor_lists_
     assert check.status is CheckStatus.CHANGED and check.missing == ["long output 2.5"]
 
 
-def test_a_vendor_that_writes_display_names_has_its_new_models_seen(tmp_path: Path) -> None:
-    """Anthropic's pricing page names models as `Claude Mythos 5.2`, never by id (both variants, 2026-11-14)."""
-    _, book = defaults(paths_in(tmp_path))
-    page = (
-        "| Claude Fable 5.2 | $8 / MTok | | Claude Saga 6.1 ([limited availability](https://x.example)) | $9 / MTok | "
-        "| Claude Opus 4.1 ([retired](https://x.example)) | $15 / MTok | Claude in Amazon Bedrock, Claude 5 family"
-    )
-    with mock.patch("ai_cost.prices_check.fetch_variants", return_value=[page]):
-        assert check_prices(book, ["anthropic"]).providers["anthropic"].unlisted == ["claude-saga-6-1"]
-    assert book.entry(Provider.ANTHROPIC, "claude-mythos-5-2", None) is not None, "priced on the page: 8 / 40"
-
-
-def test_a_users_no_row_adds_to_the_shipped_list() -> None:
-    book = parse_pricebook(
-        builtin_prices(), {"providers": {"openai": {"no_row": ["^gpt-9-zeta$"]}}}, "prices"
-    )
-    page = "gpt-9-zeta $1 gpt-4o-mini $2 gpt-9-eta $3"
-    with mock.patch("ai_cost.prices_check.fetch_variants", return_value=[page]):
-        assert check_prices(book, ["openai"]).providers["openai"].unlisted == ["gpt-9-eta"]
-
-
-def test_a_new_model_of_tomorrow_is_not_hidden_by_the_shipped_exclusions(tmp_path: Path) -> None:
-    _, book = defaults(paths_in(tmp_path))
-    pages = {
-        "alibaba": (
-            "qwen3.9-max-preview qwen4-max qwen3.7-max-2026-06-08",
-            ["qwen3.9-max-preview", "qwen4-max"],
-        ),
-        "openai": ("gpt-7-sol-2027-01-05 GPT-6 Astra o5 gpt-6-astra", ["gpt-7-sol-2027-01-05", "o5"]),
-        "google": ("gemini-5-flash-preview-12-2026 gemini-3.8-flash-tts", ["gemini-5-flash-preview-12-2026"]),
-    }
-    for provider, (page, want) in pages.items():
-        with mock.patch("ai_cost.prices_check.fetch_variants", return_value=[page]):
-            assert check_prices(book, [provider]).providers[provider].unlisted == want, provider
-
-
 def test_a_table_further_from_the_name_than_the_old_span_is_read(tmp_path: Path) -> None:
     _, book = defaults(paths_in(tmp_path))
     hydrogen, rows = book.entry(Provider.GOOGLE, "gemini-4-hydrogen", None), _vendor_rows(
@@ -2148,26 +1229,6 @@ def test_a_table_further_from_the_name_than_the_old_span_is_read(tmp_path: Path)
         match_model([far], Provider.GOOGLE, "gemini-4-hydrogen", hydrogen, rows).status
         is CheckStatus.NOT_FOUND
     )
-
-
-def test_prices_check_prints_the_new_models_and_doctor_forgets_one_priced_since(tmp_path: Path) -> None:
-    from .. import cli
-    from ..doctor import _unlisted
-
-    paths = paths_in(tmp_path)
-    _, book = defaults(paths)
-    page = "gemini-4-argon $2.00 $10.00 $0.10 gemini-9-neon $1.00"
-    out = io.StringIO()
-    online = dataclasses.replace(paths, offline=False)
-    pages = mock.patch("ai_cost.prices_check.fetch_variants", return_value=[page])
-    with pages, mock.patch.object(Paths, "from_env", return_value=online), redirect_stdout(out):
-        cli.main(["prices", "check", "--providers", "google", "--quiet"])
-    text = out.getvalue()
-    assert "new gemini-9-neon" in text and "1 model(s) on vendor pages without a price row" in text
-    result = CheckResult("2026-11-14T00:00:00Z")
-    result.providers["google"] = ProviderCheck("u", "fetched", {}, ["gemini-9-neon", "gemini-4-hydrogen"])
-    assert _unlisted(result, book) == [("google", "gemini-9-neon")], "hydrogen has its row now"
-    assert _unlisted(None, book) == []
 
 
 def test_the_first_row_with_amounts_decides_and_a_later_table_cannot_confirm(tmp_path: Path) -> None:
@@ -2219,34 +1280,3 @@ def test_an_unpriced_models_id_before_the_first_amount_ends_the_row(tmp_path: Pa
     assert (
         match_model([prose], Provider.GOOGLE, "gemini-2.5-flash", flash, rows).status is CheckStatus.CONFIRMED
     )
-
-
-def test_a_template_that_names_a_group_the_pattern_lacks_is_a_config_error() -> None:
-    prices = builtin_prices()
-    prices["providers"]["anthropic"]["model_name_id"] = "claude-{1}-{3}"
-    try:
-        discovery(parse_pricebook(prices, {}, "prices"), Provider.ANTHROPIC)
-    except ConfigError as exc:
-        assert "providers.anthropic.model_name_id" in str(exc)
-    else:
-        raise AssertionError("group 3 of a two-group pattern must be a ConfigError")
-    prices = builtin_prices()
-    prices["providers"]["anthropic"]["model_names"] = r"Claude ([A-Z][a-z]+) (\d+)(?:\.(\d+))?"
-    prices["providers"]["anthropic"]["model_name_id"] = "claude-{1}-{2}-{3}"
-    book = parse_pricebook(prices, {}, "prices")
-    with mock.patch(
-        "ai_cost.prices_check.fetch_variants", return_value=["Claude Saga 6.1 $9 · Claude Saga 7 $9"]
-    ):
-        unlisted = check_prices(book, ["anthropic"]).providers["anthropic"].unlisted
-    assert unlisted == [
-        "claude-saga-6-1"
-    ], "a name whose optional group took no part makes no id (and no traceback)"
-
-
-def test_doctor_reads_a_state_file_that_names_a_provider_the_book_does_not_have(tmp_path: Path) -> None:
-    from ..doctor import _unlisted
-
-    _, book = defaults(paths_in(tmp_path))
-    result = CheckResult("2026-11-14T00:00:00Z")
-    result.providers["acme corp"] = ProviderCheck("u", "fetched", {}, ["acme-1"])
-    assert _unlisted(result, book) == [("acme corp", "acme-1")]

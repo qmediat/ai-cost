@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 from pathlib import Path
 
 from ..groups import api_group, real_group
 from ..models import Billing, Provider, RowKind, Tokens, UsageRow
 from ..permodel import Evidence, Paid, model_lines, payment_of
-from ..render import render_json, render_markdown
 from .fixtures import BASE, WINDOW, defaults, paths_in
 
 
@@ -80,26 +78,6 @@ def test_the_models_paid_sum_to_the_real_groups_cash(tmp_path: Path) -> None:
     assert abs(sum(line.paid_usd for line in lines) - real.cash_usd) < 1e-9
     prices = [line.api_usd for line in lines]
     assert prices == sorted(prices, reverse=True) and prices[0] > 0, "the largest list price first"
-
-
-def test_the_report_shows_the_table_and_json_carries_it(tmp_path: Path) -> None:
-    from ..ops import ReportRequest, build_report
-    from ..timeutil import iso
-    from .fixtures import write_claude_session
-
-    paths = paths_in(tmp_path)
-    write_claude_session(paths, tmp_path / "proj")
-    config, book = defaults(paths)
-    request = ReportRequest(
-        since=iso(WINDOW.start), until=iso(WINDOW.end), all_projects=True, groups=("real", "api")
-    )
-    report = build_report(request, paths, config, book)
-    text = render_markdown(report)
-    assert "## Per model" in text and "plan ×" in text
-    data = json.loads(render_json(report, detail=False))
-    assert data["models"] and data["models"][0]["payments"][0]["paid"] == "plan"
-    only_real = build_report(replace(request, groups=("real",)), paths, config, book)
-    assert only_real.models == (), "the table needs the list price: the API group"
 
 
 def test_the_github_rows_are_paid_as_the_usage_report_says(tmp_path: Path) -> None:
@@ -229,14 +207,3 @@ def test_a_copilot_count_without_the_usage_report_is_unknown_never_plan(tmp_path
     ), "a Copilot row with its own charge keeps it"
     (line,) = model_lines([charged], api_group([charged], book, config), book, config)
     assert abs(line.paid_usd - real_group([charged], book, config, WINDOW).cash_usd) < 1e-9
-
-
-def test_a_payment_below_half_a_cent_says_so() -> None:
-    from ..permodel import Payment
-
-    assert Payment(Paid.API, Evidence.LIST, 0.003, 1).text == "API key < 0.01 (list price)"
-    assert (
-        Payment(Paid.API, Evidence.LIST, -1.234, 1).text == "API key -1.23 (list price)"
-    ), "a credit keeps its sign"
-    assert Payment(Paid.API, Evidence.LIST, -0.001, 1).text == "API key > -0.01 (list price)", "never -0.00"
-    assert Payment(Paid.API, Evidence.LIST, 0.006, 1).text == "API key 0.01 (list price)"

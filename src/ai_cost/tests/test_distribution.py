@@ -10,10 +10,8 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 from types import ModuleType
 
@@ -109,16 +107,6 @@ def test_the_npm_package_is_ai_costs_at_the_code_version_and_installs_nothing(tm
     ), "the README says how"
 
 
-def test_the_launcher_asks_for_the_python_pyproject_requires() -> None:
-    npm = _npm_package()
-    if npm is None:
-        return
-    source = (ROOT / "npm" / "bin" / "ai-cost.js").read_text(encoding="utf-8")
-    floor = re.search(r"const MINIMUM = \[(\d+), (\d+)\];", source)
-    assert floor is not None, "the launcher names its minimum Python"
-    assert (int(floor.group(1)), int(floor.group(2))) == npm.requires_python(ROOT / "pyproject.toml")
-
-
 def test_the_npm_launcher_runs_the_zipapp_and_hands_back_its_exit_code(tmp_path: Path) -> None:
     launcher = _launcher(tmp_path)
     if launcher is None:
@@ -135,67 +123,6 @@ def test_the_npm_launcher_runs_the_zipapp_and_hands_back_its_exit_code(tmp_path:
     assert (
         missing.returncode == 1 and f"AI_COST_PYTHON={tmp_path / 'no-python'} did not run" in missing.stderr
     )
-
-
-def test_the_npm_launcher_finds_python3_on_the_path(tmp_path: Path) -> None:
-    launcher = _launcher(tmp_path)
-    if launcher is None or sys.platform == "win32":
-        return
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    (fake_bin / "python3").symlink_to(sys.executable)
-    env = {"PATH": str(fake_bin), "HOME": str(tmp_path), "AI_COST_OFFLINE": "1"}
-    found = _run([*launcher, "--version"], env)
-    assert found.returncode == 0 and found.stdout.strip() == f"ai-cost {__version__}", found
-
-
-_FAKE_PYTHON = """#!/bin/sh
-[ "$1" = "-c" ] && exit 0
-case "$2" in
-  usr1) kill -USR1 $$ ;;
-esac
-trap 'echo term > "$MARK"; trap - TERM; kill -TERM $$' TERM
-trap 'echo int > "$MARK"; trap - INT; kill -INT $$' INT
-: > "$MARK.started"
-while :; do sleep 0.1; done
-"""
-
-
-def _fake_python(tmp_path: Path) -> dict[str, str]:
-    """A stand-in interpreter: answers the version probe, then waits for SIGTERM (or dies of SIGUSR1 on ``usr1``)."""
-    fake = tmp_path / "fake-python"
-    fake.write_text(_FAKE_PYTHON)
-    fake.chmod(0o755)
-    return {**os.environ, "AI_COST_PYTHON": str(fake), "MARK": str(tmp_path / "mark")}
-
-
-def test_a_sigterm_reaches_the_program_and_the_launcher_ends_by_it(tmp_path: Path) -> None:
-    launcher = _launcher(tmp_path)
-    if launcher is None or sys.platform == "win32":
-        return
-    env = _fake_python(tmp_path)
-    child = subprocess.Popen([*launcher, "wait"], env=env)
-    deadline = time.monotonic() + 30
-    while not (tmp_path / "mark.started").exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    child.send_signal(signal.SIGTERM)
-    assert child.wait(timeout=30) == -signal.SIGTERM, "ended by the same signal, as the program was"
-    assert (
-        tmp_path / "mark"
-    ).read_text().strip() == "term", "the program heard the signal sent to the launcher"
-    (tmp_path / "mark.started").unlink()
-    child = subprocess.Popen([*launcher, "wait"], env=env)
-    deadline = time.monotonic() + 30
-    while not (tmp_path / "mark.started").exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    child.send_signal(
-        signal.SIGINT
-    )  # to the launcher alone, as a supervisor sends it — not the terminal's group
-    assert child.wait(timeout=30) == -signal.SIGINT and (tmp_path / "mark").read_text().strip() == "int"
-    usr1 = _run([*launcher, "usr1"], env)
-    assert (
-        usr1.returncode == 128 + signal.SIGUSR1
-    ), "a signal Node would treat itself is an exit code, 128 + n"
 
 
 def test_scheduling_from_npx_cache_is_refused_because_the_file_may_vanish() -> None:

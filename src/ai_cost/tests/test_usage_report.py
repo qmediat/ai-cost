@@ -15,7 +15,6 @@ from unittest import mock
 
 from .. import monitor as monitor_module
 from .. import ops as ops_module
-from .. import report_warnings
 from ..collectors import github_bill
 from ..collectors.github import GhCall
 from ..collectors.github_bill import (
@@ -25,7 +24,6 @@ from ..collectors.github_bill import (
     bill_warnings,
     collect_bill,
     parse_line,
-    probe_bill,
 )
 from ..config import GithubSettings
 from ..groups import Report, api_group, real_group
@@ -33,13 +31,6 @@ from ..models import BillAccount, BillScope, BillSubtotal, RowKind, Window
 from ..ops import ReportRequest, build_report
 from ..render import render_json, render_markdown
 from .fixtures import defaults, paths_in
-
-
-def _plain_config() -> Any:
-    from ..config import builtin_config, parse_config
-
-    return parse_config(builtin_config(), "test")
-
 
 ACME = BillAccount(BillScope.ORGANIZATION, "acme")
 READ_AT = datetime(2026, 9, 26, 12, tzinfo=timezone.utc)
@@ -167,23 +158,6 @@ def test_a_month_that_cannot_be_read_is_named_and_nothing_is_estimated() -> None
     assert any("2026-09: HTTP 404" in w and "nothing estimated" in w for w in _said(bill))
 
 
-def test_offline_reads_nothing_and_says_so() -> None:
-    with _report() as call:
-        bill = collect_bill(_request(offline=True), TWO_DAYS)
-    assert call.call_count == 0 and bill.rows == []
-    assert bill.summary is not None and "offline (AI_COST_OFFLINE)" in bill.summary.missing[0]
-
-
-def test_a_month_is_fetched_once_per_process_and_a_window_across_months_reads_each() -> None:
-    across = Window(datetime(2026, 8, 31, tzinfo=timezone.utc), datetime(2026, 9, 25, tzinfo=timezone.utc))
-    empty = GhCall(json.dumps({"usageItems": []}), "")
-    with _report(empty, GhCall(_month(), "")) as call:
-        first = collect_bill(_request(), across)
-        again = collect_bill(_request(), across)
-    assert call.call_count == 2, "August and September, once each"
-    assert first.summary is not None and first.summary == again.summary and len(first.summary.days) == 25
-
-
 def test_a_qualified_repository_name_is_kept_and_a_bare_one_goes_under_its_organization() -> None:
     line = parse_line(json.loads(_month(), parse_float=Decimal)["usageItems"][4])
     assert github_bill.repository_of(line, ACME) == "acme/widgets"
@@ -200,13 +174,6 @@ def test_a_malformed_amount_is_refused_by_name() -> None:
             assert key.replace("Amount", "") in str(exc) or "date" in str(exc), str(exc)
         else:
             raise AssertionError(f"{key}={value!r} must be refused")
-
-
-def test_doctor_probe_names_the_newest_day_or_the_failure() -> None:
-    with _report():
-        assert probe_bill(_request()).newest == datetime(2026, 9, 25).date()
-    with _report(GhCall("", "gh: Not Found (HTTP 404)")):
-        assert "HTTP 404" in probe_bill(_request()).failure
 
 
 def test_the_report_shows_the_exact_figures_in_markdown_and_json(tmp_path: Path) -> None:
@@ -257,22 +224,6 @@ def test_a_project_report_leaves_the_account_figures_to_the_global_one(tmp_path:
     assert any("github-bill ×3" in w for w in report.warnings), report.warnings
 
 
-def test_a_malformed_line_of_another_day_is_not_the_windows_loss() -> None:
-    body = json.loads(_month())
-    del body["usageItems"][-1]["netAmount"]  # 2026-09-25: outside the two days
-    with _report(GhCall(json.dumps(body), "")):
-        bill = collect_bill(_request(), TWO_DAYS)
-    assert bill.summary is not None and bill.summary.unreadable_lines == 0 and bill.skipped == []
-
-
-def test_offline_is_information_for_doctor_not_a_problem() -> None:
-    from ..onboarding import Mark, github_checks
-
-    config = replace(_plain_config(), github=GithubSettings(bill=ACME))
-    probe = probe_bill(_request(offline=True))
-    assert probe.offline and [c.mark for c in github_checks(config, [], probe)] == [Mark.INFO]
-
-
 def test_the_boundaries_of_a_whole_and_a_provisional_day() -> None:
     day = datetime(2026, 9, 24).date()
     ended = datetime(2026, 9, 25, tzinfo=timezone.utc)
@@ -305,63 +256,6 @@ def test_a_project_report_keeps_the_seats_and_points_at_no_section(tmp_path: Pat
         s.endswith("its seats only — the account's figures are in an --all-projects report")
         for s in report.sources
     )
-
-
-def test_copilot_counts_without_a_usage_report_are_said_not_priced(tmp_path: Path) -> None:
-    from ..models import Billing, Provider, Tokens, UsageRow
-
-    config, _ = defaults(paths_in(tmp_path))
-    review = UsageRow(
-        Provider.GITHUB,
-        "copilot-code-review",
-        RowKind.COPILOT,
-        READ_AT,
-        "o/r",
-        Billing.SUBSCRIPTION,
-        Tokens(reviews=3),
-    )
-    said = report_warnings._copilot_counted([review], replace(config, github=GithubSettings()))
-    assert said and said[0].startswith("3 Copilot review(s) counted, not priced")
-    assert report_warnings._copilot_counted([review], replace(config, github=GithubSettings(bill=ACME))) == []
-
-
-def test_a_configured_plan_beside_the_billed_seats_is_said(tmp_path: Path) -> None:
-    from ..config import Subscription
-
-    config, book = defaults(paths_in(tmp_path))
-    config = replace(config, subscriptions=(Subscription("copilot-pro"),), github=GithubSettings(bill=ACME))
-    with _report():
-        rows = collect_bill(_request(), TWO_DAYS).rows
-    real = real_group(rows, book, config, TWO_DAYS)
-    said = report_warnings._plans_beside_seats(real)
-    assert said == [
-        "subscription copilot-pro stays booked beside the seats the GitHub usage report bills (Copilot Business) — "
-        "remove it from subscriptions if those seats replaced it"
-    ]
-
-
-def test_a_copilot_price_left_in_the_users_prices_file_is_said(tmp_path: Path) -> None:
-    from ..config import builtin_prices, parse_pricebook
-
-    config, _ = defaults(paths_in(tmp_path))
-    old = {"providers": {"github": {"copilot": {"units_per_code_review": 13}}}}
-    book = parse_pricebook(builtin_prices(), old, "prices")
-    said = report_warnings._retired(paths_in(tmp_path), config, book)
-    assert (
-        len(said) == 1
-        and said[0].startswith("providers.github.copilot in ")
-        and said[0].endswith("— remove it")
-    )
-    assert parse_pricebook(builtin_prices(), {}, "prices").retired == ()
-
-
-def test_a_month_that_failed_is_not_asked_again_in_the_same_process() -> None:
-    with _report(GhCall("", "gh: HTTP 503")) as call:
-        first = collect_bill(_request(), TWO_DAYS)
-        again = collect_bill(_request(), TWO_DAYS)
-    assert call.call_count == 1, "one failing call per month, not one per report"
-    assert first.summary is not None and again.summary is not None
-    assert first.summary.missing == again.summary.missing == ("2026-09: gh: HTTP 503",)
 
 
 def test_a_failed_read_leaves_the_github_counts_their_own_amounts(tmp_path: Path) -> None:

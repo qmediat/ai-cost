@@ -23,6 +23,7 @@ from .groups import (
     Report,
 )
 from .models import (
+    TokenTierPrice,
     UsageRow,
     Window,
 )
@@ -56,6 +57,7 @@ from .plugins import (
     Plugin,
 )
 from .prices_check import CheckResult, load_result, state_file
+from .pricing import block_in_force
 from .providers import read_reports
 from .reconcile import last_reconciliation
 from .schedules import DAILY_JOB, job_has_path, schedule_installed
@@ -221,9 +223,7 @@ def _doctor_prices(paths: Paths, book: PriceBook, checks: list[Check]) -> None:
         for model, entry in table.items():
             until = getattr(entry, "valid_until", None)
             if until:
-                checks.append(
-                    _verdict(until >= today, _validity(f"{provider.value}/{model}", until, entry, today))
-                )
+                checks.append(_validity(f"{provider.value}/{model}", until, entry, today))
 
 
 def _price_age(book: PriceBook, on_an_instance: bool) -> Check:
@@ -241,12 +241,21 @@ def _price_age(book: PriceBook, on_an_instance: bool) -> Check:
     return _verdict(age <= book.auto_check_days * 3, f"{said}; auto-check every {book.auto_check_days} days)")
 
 
-def _validity(name: str, until: date, entry: object, today: date) -> str:
-    """A price row's validity line on ``today``, the verdict's own day; an expired one names its next block."""
-    if until >= today:
-        return f"{name} price valid until {until}"
-    after = "the next block applies" if getattr(entry, "next", None) else "NO next block, update prices.json"
-    return f"{name} price valid until {until} — expired: {after}"
+def _validity(name: str, until: date, entry: object, today: date) -> Check:
+    """A price row's validity line on ``today``, the verdict's own day: the block in force is the one judged.
+
+    A row whose ``next`` block is in force is history kept for dated rows: information, unless that block has itself
+    expired with nothing after it.
+    """
+    block, start = block_in_force(entry, today) if isinstance(entry, TokenTierPrice) else (None, None)
+    held = block.valid_until if block is not None and start is not None else until
+    if held is None or held >= today:
+        if start is None:
+            return _verdict(True, f"{name} price valid until {until}")
+        return _verdict(True, f"{name} price valid until {until} — superseded by the block from {start}")
+    return _verdict(
+        False, f"{name} price valid until {held} — expired: NO next block in force, update prices.json"
+    )
 
 
 def _doctor_state(
