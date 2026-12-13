@@ -134,7 +134,7 @@ def test_a_batch_table_before_the_standard_one_still_confirms(tmp_path: Path) ->
     entry = book.entry(Provider.OPENAI, "gpt-5.6-sol", None)
     assert entry is not None
     page = page_text(
-        "<h2>Batch</h2><table><tr><td>gpt-5.6-sol</td><td>$2.00</td><td>$0.20</td><td>$10.00</td></tr></table><h2>Standard</h2><table><tr><td>gpt-5.6-sol</td><td>$4.00</td><td>$0.40</td><td>$20.00</td></tr></table>"
+        "<h2>Batch</h2><table><tr><td>gpt-5.6-sol</td><td>$2.50</td><td>$0.25</td><td>$15.00</td></tr></table><h2>Standard</h2><table><tr><td>gpt-5.6-sol</td><td>$5.00</td><td>$0.50</td><td>$30.00</td></tr></table>"
     )
     assert match_model([page], Provider.OPENAI, "gpt-5.6-sol", entry).status is CheckStatus.CONFIRMED
     changed = TokenTierPrice(input=6, output=20)
@@ -859,16 +859,16 @@ def test_a_neighbours_row_never_confirms_a_model(tmp_path: Path) -> None:
 
 def test_openai_lists_cached_input_in_the_row_and_a_change_there_is_caught(tmp_path: Path) -> None:
     _, book = defaults(paths_in(tmp_path))
-    sol = book.entry(Provider.OPENAI, "gpt-5.6-sol", None)
+    sol = book.entry(Provider.OPENAI, "gpt-6-sol", None)
     assert isinstance(sol, TokenTierPrice) and sol.cached_input
     cells = [sol.input, sol.cached_input, sol.output]
     row = "".join(f"<td>${rate:.2f}</td>" for rate in cells)
     same = page_text(
-        f"<table><tr><td>gpt-5.6-sol</td>{row}</tr><tr><td>gpt-6-astra</td><td>$0.40</td></tr></table>"
+        f"<table><tr><td>gpt-6-sol</td>{row}</tr><tr><td>gpt-6-astra</td><td>$0.40</td></tr></table>"
     )
-    assert match_model([same], Provider.OPENAI, "gpt-5.6-sol", sol).status is CheckStatus.CONFIRMED
+    assert match_model([same], Provider.OPENAI, "gpt-6-sol", sol).status is CheckStatus.CONFIRMED
     moved = same.replace(f"${sol.cached_input:.2f}", "$0.55", 1)
-    check = match_model([moved], Provider.OPENAI, "gpt-5.6-sol", sol)
+    check = match_model([moved], Provider.OPENAI, "gpt-6-sol", sol)
     assert check.status is CheckStatus.CHANGED and check.missing == [
         f"cached_input {sol.cached_input:g}"
     ], "gpt-6-astra's $0.40 is its own row's"

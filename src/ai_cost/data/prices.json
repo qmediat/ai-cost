@@ -162,11 +162,26 @@
         "(?:^|-)(?:tts|asr|transcribe|audio|live|realtime|image|embedding|rerank|voice|omni|ocr|vl|livetranslate|translate|imagine)(?:-|$)",
         "^gpt-4",
         "^o[134](?:-|$)",
-        "-(?:cyber|rosalind|law|search-api)(?:-|$)",
+        "-(?:cyber|rosalind|law|healthcare|search-api)(?:-|$)",
         "^gpt-5(?:\\.\\d)?-(?:mini|nano|pro)$",
         "^gpt-5(?:\\.[12])?$"
       ],
       "models": {
+        "gpt-6.3-astra": {
+          "input": 8,
+          "cached_input": 0.4,
+          "output": 40
+        },
+        "gpt-6.2-astra": {
+          "input": 8,
+          "cached_input": 0.4,
+          "output": 40
+        },
+        "gpt-6.2-sol": {
+          "input": 2,
+          "cached_input": 0.1,
+          "output": 10
+        },
         "gpt-6-astra": {
           "input": 10,
           "cached_input": 1,
@@ -195,7 +210,14 @@
         "gpt-5.6-sol": {
           "input": 4,
           "cached_input": 0.4,
-          "output": 20
+          "output": 20,
+          "valid_until": "2026-11-30",
+          "next": {
+            "input": 5,
+            "cached_input": 0.5,
+            "output": 30,
+            "from": "2026-12-01"
+          }
         },
         "gpt-5.6-terra": {
           "input": 2,
@@ -223,7 +245,7 @@
           "output": 14
         }
       },
-      "notes": "Read 2026-11-14. The page's long-context column (a request over 272K input tokens: 2x input and cached input, 1.5x output) is deliberately not a `long` block here: a Codex row is the sum of a whole session and carries no request count, so the tier would be applied to totals no single request reached; the page also says a Codex run signed in with ChatGPT pays no long-context multiplier. gpt-5.6-sol's rates are promotional until 2026-11-30 (the page's footnote; no later rate is published)."
+      "notes": "Read 2026-12-13. The page's long-context column (a request over 272K input tokens: 2x input and cached input, 1.5x output) is deliberately not a `long` block here: a Codex row is the sum of a whole session and carries no request count, so the tier would be applied to totals no single request reached; the page also says a Codex run signed in with ChatGPT pays no long-context multiplier. gpt-5.6-sol's promotional rate ended on 2026-11-30: usage up to that day keeps it, the list rate applies from 2026-12-01 (`valid_until` / `next`)."
     },
     "google": {
       "source": "https://aistudio.google.com/docs/pricing",

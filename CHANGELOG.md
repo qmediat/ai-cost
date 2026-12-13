@@ -5,6 +5,23 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [2.13.3] - 2026-12-13
+
+### Added
+
+- `gpt-6.3-astra` ($8 / $40 per 1M input / output tokens, cached input $0.40; API since 2026-12-11), `gpt-6.2-astra`
+  (the same rates) and `gpt-6.2-sol` ($2 / $10, cached input $0.10) are priced
+  (https://developers.openai.com/api/docs/pricing, Standard table, read 2026-12-13). Until now their rows were
+  unpriced. The long-context column (over 272K input tokens) stays out of the rows, as for every Codex row.
+
+### Changed
+
+- `gpt-5.6-sol` is priced at its list rate, $5 / $30 per 1M input / output tokens, cached input $0.50, from
+  2026-12-01: the promotional rate of $4 / $20 ended on 2026-11-30 and still prices the usage up to that day
+  (https://developers.openai.com/api/docs/pricing, read 2026-12-13).
+- The seven `-healthcare` domain variants the pricing page now lists (`gpt-6-astra-healthcare` and the others) are kept
+  out of the price book like the `cyber`, `rosalind` and `law` ones, so `prices check` no longer lists them as new.
+
 ## [2.13.2] - 2026-12-08
 
 ### Fixed
