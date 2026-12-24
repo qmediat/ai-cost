@@ -291,6 +291,8 @@ _HTML_ROW = re.compile(r"(?is)<tr\b[^>]*>(.*?)</tr>")
 _HTML_CELL = re.compile(r"(?is)<t([dh])\b([^>]*)>(.*?)</t\1>")
 _HTML_SPAN = re.compile(r"(?i)\b(col|row)span\s*=\s*[\"'{]?\s*(\d+)")  # quoted, bare or JSX (rowSpan={2})
 MAX_SPAN = 50  # columns or rows one HTML cell may cover: a larger span is markup noise, not a layout
+# a tag inside a cell starts with a name, `/` or `!`: a twin's `<= 200k tokens … > 200k` in a cell is prose, kept
+_CELL_TAG = re.compile(r"(?s)<[A-Za-z/!][^>]*>")
 
 
 @dataclass(frozen=True)
@@ -314,7 +316,7 @@ def _html_cells(row: str) -> list[HtmlCell]:
             kind.lower(): min(max(int(count), 1), MAX_SPAN)
             for kind, count in _HTML_SPAN.findall(found.group(2))
         }
-        text = _flat(html.unescape(re.sub(r"(?s)<[^>]+>", " ", found.group(3)))).strip()
+        text = _flat(html.unescape(_CELL_TAG.sub(" ", found.group(3)))).strip()
         text = html.escape(text.replace("|", "\\|"), quote=False)
         cells.append(HtmlCell(text, spans.get("col", 1), spans.get("row", 1)))
     return cells
@@ -677,9 +679,17 @@ def _column_reading(head: HeadCell, wanted: set[str]) -> Reading | None:
     )
 
 
+# an amount billed per hour (a storage price: `$4.50 / 1,000,000 tokens per hour`) is no token rate
+_PER_HOUR = re.compile(r"[^$|\n]{0,40}?\bper hour\b", re.I)
+
+
 def _figures(text: str) -> list[float]:
-    """The dollar amounts of ``text``, in order."""
-    return [float(found.replace(",", "")) for found in AMOUNT.findall(text)]
+    """The dollar amounts of ``text`` that are token rates, in order."""
+    return [
+        float(found.group(1).replace(",", ""))
+        for found in AMOUNT.finditer(text)
+        if not _PER_HOUR.match(text, found.end())
+    ]
 
 
 @dataclass(frozen=True)

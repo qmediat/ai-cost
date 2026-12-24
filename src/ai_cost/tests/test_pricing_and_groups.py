@@ -31,10 +31,11 @@ from ..models import (
     Tokens,
     TokenTierPrice,
     UsageRow,
+    Window,
     WorkItem,
 )
 from ..pricing import NO_PRICE, REPORTED_ON_THE_BILL, current_price, is_peak, price
-from ..timeutil import parse_ts
+from ..timeutil import midnight, parse_ts
 from .fixtures import BASE, WINDOW, defaults, paths_in
 
 MILLION = 1_000_000
@@ -384,6 +385,20 @@ def test_real_group_config_switches(tmp_path: Path) -> None:
     flat_or_seat = book.plans["claude-pro"].per_seat
     assert group.subscription_usd == (40 if flat_or_seat else 20), "seats count only on a per-seat plan"
     assert subscription_shares(switched, book, WINDOW)[0].attribution == "full"
+    changed = (
+        Subscription("claude-pro", until=date(2026, 12, 14)),
+        Subscription("claude-max-20x", start=date(2026, 12, 15)),
+        Subscription("claude-pro", attribution="full", start=date(2026, 12, 16)),
+    )
+    two_days = Window(midnight(date(2026, 12, 14)), midnight(date(2026, 12, 16)))
+    shares = subscription_shares(replace(config, subscriptions=changed), book, two_days)
+    assert [s.usd for s in shares] == [20 * 24 / 730, 200 * 24 / 730], "a day of each; the third starts after"
+    ended = replace(
+        config,
+        subscriptions=(Subscription("claude-pro", attribution="full", until=date(2026, 12, 13)),),
+    )
+    instant = Window(two_days.start, two_days.start)
+    assert subscription_shares(ended, book, instant) == [], "over at midnight"
 
 
 def test_api_total_exceeds_real_cash(tmp_path: Path) -> None:
@@ -659,6 +674,12 @@ def test_a_configured_plan_gives_way_only_to_the_seats_the_usage_report_bills(tm
     business, pro = subscription_shares(_billed(planned), book, WINDOW, [seat])
     assert (business.usd, business.note) == (0.0, REPLACED_BY_THE_BILL), "the report bills these seats"
     assert pro.usd > 0, "a personal plan the organization's report does not bill stays as configured"
+    assert seat.invoice is not None
+    eve = seat.invoice.day - timedelta(days=1)
+    closed = replace(_billed(planned), subscriptions=(Subscription("copilot-business", until=eve),))
+    both_days = Window(midnight(eve), midnight(eve) + timedelta(days=2))
+    old = subscription_shares(closed, book, both_days, [seat])[0]
+    assert old.usd == old.monthly_usd * 24 / 730 > 0, "seats billed after its days do not replace its fee"
 
 
 def test_attribution_splits_the_invoice_seats_like_a_plan(tmp_path: Path) -> None:

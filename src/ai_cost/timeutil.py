@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from .errors import UsageError
 
@@ -82,6 +82,11 @@ def has_zone(text: str) -> bool:
     except ValueError:
         return True
     return parsed.tzinfo is not None
+
+
+def midnight(day: date) -> datetime:
+    """The start of a UTC day."""
+    return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
 
 
 def iso(value: datetime | None) -> str:

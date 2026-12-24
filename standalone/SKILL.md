@@ -61,6 +61,7 @@ def band(prov, t, counts):                                            # the pric
         u = t.astimezone(dt.timezone.utc)
         return "peak" if u.weekday() < 5 and (1 <= u.hour < 4 or 6 <= u.hour < 10) else "off-peak"
     if prov == "google" and (whole(counts.get("prompt")) or 0) > 200000: return "long"      # the long-context tier of one request: strictly over the row's threshold, as Google says "> 200k" (the package: over it, from it only where the row's long block says inclusive); a counter that is not a count says nothing here
+    if prov == "google" and (whole(counts.get("prompt")) or 0) >= 4096: return "write"      # a request big enough for Google to write its context to the cache (4,096 prompt tokens, cached included): from 2027-01-12 a Gemini 4 model bills it apart, so it is never pooled with smaller ones
     return "-"
 def whole(v):                                          # a counter as the package's count() takes it: a non-negative int up to 2**53, or a float that is one (1200.0); else None
     if type(v) is int or (isinstance(v, float) and math.isfinite(v) and v.is_integer()): return int(v) if 0 <= v <= 2**53 else None
@@ -192,7 +193,7 @@ for (prov, model, billing, when, tier), c in sorted(totals.items()):
 Save it as `count_usage.py`, run `python3 count_usage.py 2026-09-20T08:00+00:00 2026-09-20T18:00+00:00` and keep the
 output table: it is the evidence for every number that follows. Each line is `provider model billing day band counters`:
 one bucket per UTC day (dated prices apply per day) and per price band when the provider has one — `peak` / `off-peak`
-for DeepSeek by its published windows (Mon–Fri 01:00–04:00 and 06:00–10:00 UTC), `long` for a Google request above 200K prompt tokens — so the §4 tiers apply per bucket;
+for DeepSeek by its published windows (Mon–Fri 01:00–04:00 and 06:00–10:00 UTC), `long` for a Google request above 200K prompt tokens, `write` for one of 4,096 to 200K (`-` below) — so the §4 tiers apply per bucket;
 `billing`
 is `plan` when the file says so (a Codex turn on a ChatGPT plan), the log line's own key (`api` when it has none), or `?` when the file cannot
 tell — a Claude transcript never says how it was paid, so ask the user or their config. Older Gemini CLI `.json` sessions
@@ -229,7 +230,7 @@ for the numbers or use the ones they keep in a `prices.json`). Apply the tiers t
 | anthropic | `input×in + output×out + cache_read×cache_read_rate + cache_write_5m×(1.25·in) + cache_write_1h×(2·in) + web_search×(search_rate ÷ 1000)` (`cache_write_unsplit`, the legacy counter, at the TTL the user's config names — the package default `cache_ttl_default` is `1h`, so 2·in unless they set `5m`; `search_rate` is the price per 1000 web searches) |
 | openai / OpenAI-compatible | `max(0, input − cached_input)×in + cached_input×cached_rate + output×out` (`cached_input` is part of `input`; never below zero) |
 | xai from Grok Build | the same formula; `output` already holds the reasoning tokens; a bucket's `cli_cost_usd` is the CLI's own estimate — report it as the real charge when the user trusts the CLI (the package default), the formula as the API-equivalent |
-| google | `max(0, prompt − cached)×in + cached×cached_rate + (output + thoughts)×out` (long-context tiers above the provider's threshold) |
+| google | `max(0, prompt − cached)×in + cached×cached_rate + (output + thoughts)×out` (long-context tiers above the provider's threshold); from 2027-01-12 on a Gemini 4 model a `write` or `long` bucket (each of its requests had at least 4,096 prompt tokens, cached included) bills its uncached part at the block's `written_input` (1.25×in, Google's cache write) instead of `in`; a `-` bucket stays at `in` |
 | deepseek | `cache_miss×in + cache_hit×cached_rate + output×out`, peak / off-peak by UTC hour when the page says so |
 | any row with `cost` | that cost is the real charge; the formula gives the API-equivalent |
 

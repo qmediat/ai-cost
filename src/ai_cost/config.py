@@ -49,7 +49,11 @@ _TOKEN_KEYS = {
     "aliases",
     "valid_until",
     "next",
+    "written_input",
+    "written_min_input",
 }
+# a cache write's rate and the smallest request the vendor writes: both or neither
+_WRITTEN_KEYS = ("written_input", "written_min_input")
 _PEAK_KEYS = {"peak", "offpeak", "display"}
 _RATE_KEYS = {"cache_hit", "cache_miss", "output"}
 
@@ -254,12 +258,18 @@ class Plan:
 
 @dataclass(frozen=True)
 class Subscription:
-    """One plan the user pays for, as configured."""
+    """One plan the user pays for, as configured, on its days (UTC): both ends inclusive, None open."""
 
     plan: str
     seats: int = 1
     covers: tuple[str, ...] = ()
     attribution: str = "time"
+    start: date | None = None  # ``from`` in the config
+    until: date | None = None
+
+    def holds(self, day: date) -> bool:
+        """Whether the plan is paid for on ``day``."""
+        return (self.start is None or self.start <= day) and (self.until is None or day <= self.until)
 
 
 @dataclass(frozen=True)
@@ -701,22 +711,27 @@ def _entries(raw: Mapping[str, Any], key: str, where: str) -> list[Mapping[str, 
 
 
 def _subscriptions(raw: Mapping[str, Any], where: str) -> tuple[Subscription, ...]:
-    subs = []
-    for entry in _entries(raw, "subscriptions", where):
-        attribution = _text_or(entry, "attribution", "time", f"{where}: subscriptions")
-        if attribution not in ("time", "full", "none"):
-            raise ConfigError(
-                f"{where}: subscriptions[{entry.get('plan')}].attribution must be time, full or none"
-            )
-        subs.append(
-            Subscription(
-                plan=_text(entry, "plan", f"{where}: subscriptions"),
-                seats=_integer(entry, "seats", f"{where}: subscriptions", 1),
-                covers=_names(entry, "covers", f"{where}: subscriptions"),
-                attribution=attribution,
-            )
-        )
-    return tuple(subs)
+    return tuple(
+        _subscription(entry, f"{where}: subscriptions") for entry in _entries(raw, "subscriptions", where)
+    )
+
+
+def _subscription(entry: Mapping[str, Any], where: str) -> Subscription:
+    named = f"{where}[{entry.get('plan')}]"
+    attribution = _text_or(entry, "attribution", "time", where)
+    if attribution not in ("time", "full", "none"):
+        raise ConfigError(f"{named}.attribution must be time, full or none")
+    start, until = _date(entry, "from", named), _date(entry, "until", named)
+    if start and until and start > until:
+        raise ConfigError(f"{named} starts ({start}) after it ends ({until})")
+    return Subscription(
+        plan=_text(entry, "plan", where),
+        seats=_integer(entry, "seats", where, 1),
+        covers=_names(entry, "covers", where),
+        attribution=attribution,
+        start=start,
+        until=until,
+    )
 
 
 def _vendor_settings(raw: Mapping[str, Any], where: str) -> tuple[str, dict[str, VendorProfile], float]:
@@ -846,24 +861,18 @@ def _token_tier(raw: Mapping[str, Any], where: str) -> TokenTierPrice:
         raise ConfigError(f"{where}: unknown price keys {sorted(unknown)} for a token-tier model")
     if "input" not in raw or "output" not in raw:
         raise ConfigError(f"{where}: a token-tier price needs input and output")
-    long_raw = raw.get("long")
-    long_entry = None
-    threshold = 0
-    inclusive = False
-    for key, block in (("long", long_raw), ("next", raw.get("next"))):
+    for key in ("long", "next"):
+        block = raw.get(key)
         if block is not None and not isinstance(block, Mapping):
             raise ConfigError(f"{where}: {key} must be an object with input/output, got {block!r}")
-    if long_raw:
-        threshold = _integer(long_raw, "threshold", f"{where}.long", 0)
-        inclusive = _flag(long_raw, "inclusive", f"{where}.long", False)
-        rates = {k: v for k, v in long_raw.items() if k not in ("threshold", "inclusive")}
-        long_entry = _token_tier(rates, f"{where}.long")
+    long_entry, threshold, inclusive = _long_block(raw.get("long"), where)
     next_raw = raw.get("next")
     next_entry = None
     next_from = None
     if next_raw:
         next_from = _date(next_raw, "from", f"{where}.next")
         next_entry = _token_tier({k: v for k, v in next_raw.items() if k != "from"}, f"{where}.next")
+    written_input, written_min_input = _written(raw, where)
     return TokenTierPrice(
         next=next_entry,
         next_from=next_from,
@@ -878,7 +887,28 @@ def _token_tier(raw: Mapping[str, Any], where: str) -> TokenTierPrice:
         long_inclusive=inclusive,
         aliases=_aliases(raw, f"{where}.aliases"),
         valid_until=_date(raw, "valid_until", where),
+        written_input=written_input,
+        written_min_input=written_min_input,
     )
+
+
+def _long_block(long_raw: Mapping[str, Any] | None, where: str) -> tuple[TokenTierPrice | None, int, bool]:
+    """A row's ``long`` tier, its threshold and whether the threshold itself is past (absent: none, 0, False)."""
+    if not long_raw:
+        return None, 0, False
+    threshold = _integer(long_raw, "threshold", f"{where}.long", 0)
+    inclusive = _flag(long_raw, "inclusive", f"{where}.long", False)
+    rates = {k: v for k, v in long_raw.items() if k not in ("threshold", "inclusive")}
+    return _token_tier(rates, f"{where}.long"), threshold, inclusive
+
+
+def _written(raw: Mapping[str, Any], where: str) -> tuple[float, int]:
+    """``written_input`` and ``written_min_input``: both or neither — one alone is a ``ConfigError`` naming it."""
+    given = [key for key in _WRITTEN_KEYS if raw.get(key) is not None]
+    if len(given) == 1:
+        missing = next(key for key in _WRITTEN_KEYS if key != given[0])
+        raise ConfigError(f"{where}: {given[0]} needs {missing} beside it")
+    return _number(raw, "written_input", where, 0), _integer(raw, "written_min_input", where, 0)
 
 
 def _plugin_settings(raw: Mapping[str, Any], where: str) -> Mapping[str, Mapping[str, Any]]:

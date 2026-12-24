@@ -60,7 +60,8 @@ background price check.
 - **Session id:** the current transcript's file name under `~/.claude/projects/<project>/` (in Claude Code's Bash
   tool: `$CLAUDE_CODE_SESSION_ID`). `--session <id>` counts only the rows stamped with that session, from every
   project (ADR-0009); `--session latest` is the newest transcript's period; `--all-projects --since` for a time window
-  across projects.
+  across projects; `--session <id> --since session-start --until <instant>` prices the session from its span's start (a minute before its first turn)
+  to a cut.
 - **Codex billing:** a rollout that names a ChatGPT plan is a subscription session; the others follow
   `providers.openai.billing` in the config (`api`, `subscription`, or `mixed` = no single rule) and stay `unknown`
   without it. A plugin that knows what the key was charged (a ledger, a proxy log) can settle them. A row's `client`
@@ -86,7 +87,9 @@ background price check.
   column (XS/S/M/L/XL), or a JSON list of `{id, title, size}`.
 - **Your plans (first run):** `ai-cost install --init-config` writes `~/.config/ai-cost/config.json` and prints the next
   steps. Put in it, from what the user tells you (never guess a plan): `subscriptions` — one entry per plan they pay,
-  `{"plan": <a name from ai-cost prices show>, "seats": N, "covers": ["anthropic"], "attribution": "time"}`; and
+  `{"plan": <a name from ai-cost prices show>, "seats": N, "covers": ["anthropic"], "attribution": "time"}`,
+  plus `"from"` / `"until"` (`YYYY-MM-DD`, inclusive) when the plan changes: close the old entry with `until`, add the
+  new one with `from`, and past reports keep their fee; and
   `providers.<name>.billing` wherever the session files cannot say how a session was paid — Claude Code always
   (`anthropic`: `subscription` on a Claude plan, `api` on an API key), Gemini CLI (`google`) and Grok Build (`xai`)
   when they run on an account plan instead of their default `api` key; `providers.github.bill` =

@@ -28,6 +28,7 @@ from .models import (
     Window,
 )
 from .onboarding import (
+    DOCTOR_HOURS,
     REPORT_CHECK_DAYS,
     Check,
     Mark,
@@ -79,7 +80,8 @@ def _present(good: bool, text: str) -> Check:
 def _doctor_window(paths: Paths, config: Config, book: PriceBook, checks: list[Check]) -> Report | None:
     """The last 24 h, collected once: the skipped records and the setup lines read the same rows."""
     try:
-        return build_report(ReportRequest(all_projects=True, hours=24.0, groups=()), paths, config, book)
+        request = ReportRequest(all_projects=True, hours=DOCTOR_HOURS, groups=())
+        return build_report(request, paths, config, book)
     except ToolError as exc:
         checks.append(_verdict(False, f"collection over the last 24 h failed: {exc}"))
         return None

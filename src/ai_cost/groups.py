@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence, Set
+from dataclasses import dataclass, field, replace
+from datetime import date, timedelta
 from typing import TYPE_CHECKING, Callable
 
-from .config import Config, PriceBook, Staffing, VendorProfile
+from .config import Config, PriceBook, Staffing, Subscription, VendorProfile
 from .errors import ConfigError, PricingError
 from .models import (
     STATED_PLACES,
@@ -26,6 +27,7 @@ from .models import (
     WorkItem,
 )
 from .pricing import UNTRACKED_NOTE, price
+from .timeutil import midnight
 
 if TYPE_CHECKING:  # annotations only: the core's leaf modules import no report logic
     from .estimates import Estimates
@@ -33,6 +35,7 @@ if TYPE_CHECKING:  # annotations only: the core's leaf modules import no report 
     from .permodel import ModelLine, Payment
 
 HOURS_PER_MONTH = 730.0
+ONE_DAY = timedelta(days=1)
 
 
 @dataclass
@@ -404,13 +407,17 @@ INVOICE_ATTRIBUTION = "invoice"  # a share the usage report states, not one pror
 REPLACED_BY_THE_BILL = "replaced by the seats of the GitHub usage report"
 
 
-def billed_plans(rows: Sequence[UsageRow]) -> set[str]:
-    """The plan names the usage report bills seats of: its SKU in the price list's spelling.
+def billed_plans(rows: Sequence[UsageRow], sub: Subscription) -> set[str]:
+    """The plan names the usage report bills seats of on the plan's own days: its SKU in the price list's spelling.
 
     Copilot Business → copilot-business. Only such a plan gives way to the report; any other GitHub plan (a personal
     one the organization's report does not bill) stays as configured.
     """
-    return {row.model.lower().replace(" ", "-") for row in rows if is_seat(row)}
+    return {
+        row.model.lower().replace(" ", "-")
+        for row in rows
+        if row.invoice is not None and row.invoice.is_seat and sub.holds(row.invoice.day)
+    }
 
 
 def invoice_shares(rows: Sequence[UsageRow]) -> list[SubscriptionShare]:
@@ -436,42 +443,48 @@ def invoice_shares(rows: Sequence[UsageRow]) -> list[SubscriptionShare]:
     return shares
 
 
+def plan_window(sub: Subscription, window: Window) -> Window | None:
+    """The part of the window inside the plan's days; None when they do not meet. An undated plan has it whole."""
+    if sub.start is None and sub.until is None:
+        return window
+    start, end = window.start, window.end
+    if sub.start is not None:
+        start = max(start, midnight(sub.start))
+    if sub.until is not None and sub.until < date.max:
+        end = min(end, midnight(sub.until + ONE_DAY))
+    return Window(start, end) if start < end else None
+
+
+def plans_in(config: Config, window: Window) -> Config:
+    """The config with only the plans whose days meet the window: what a check of "a plan pays for it" reads."""
+    held = tuple(sub for sub in config.subscriptions if plan_window(sub, window) is not None)
+    return replace(config, subscriptions=held)
+
+
 def subscription_shares(
     config: Config, book: PriceBook, window: Window, rows: Sequence[UsageRow] = ()
 ) -> list[SubscriptionShare]:
-    """Attribution ``time``: window hours / 730; ``full``: the whole month; ``none``: nothing.
+    """Each plan's fee for the part of the window inside its days; a plan whose days miss the window is not listed.
 
     A plan whose seats the usage report bills in ``rows`` stays listed at 0: the report states them (ADR-0007).
     """
-    hours = window.hours()
-    billed = billed_plans(rows)
-    shares = []
-    for sub in config.subscriptions:
-        plan = book.plans.get(sub.plan)
-        if plan is None:
-            shares.append(
-                SubscriptionShare(
-                    sub.plan,
-                    "?",
-                    sub.seats,
-                    0.0,
-                    sub.attribution,
-                    0.0,
-                    "unknown plan — add it to prices.json plans",
-                )
-            )
-            continue
-        monthly = plan.monthly_usd * (sub.seats if plan.per_seat else 1)
-        if sub.plan in billed:
-            shares.append(
-                SubscriptionShare(
-                    sub.plan, plan.provider, sub.seats, monthly, sub.attribution, 0.0, REPLACED_BY_THE_BILL
-                )
-            )
-            continue
-        usd = {"full": monthly, "none": 0.0}.get(sub.attribution, monthly * hours / HOURS_PER_MONTH)
-        shares.append(SubscriptionShare(sub.plan, plan.provider, sub.seats, monthly, sub.attribution, usd))
-    return shares
+    parts = ((sub, plan_window(sub, window)) for sub in config.subscriptions)
+    return [_plan_share(sub, part, book, billed_plans(rows, sub)) for sub, part in parts if part is not None]
+
+
+def _plan_share(sub: Subscription, part: Window, book: PriceBook, billed: Set[str]) -> SubscriptionShare:
+    """Attribution ``time``: the part's hours / 730; ``full``: the whole month; ``none``: nothing."""
+    plan = book.plans.get(sub.plan)
+    if plan is None:
+        unknown = "unknown plan — add it to prices.json plans"
+        return SubscriptionShare(sub.plan, "?", sub.seats, 0.0, sub.attribution, 0.0, unknown)
+    monthly = plan.monthly_usd * (sub.seats if plan.per_seat else 1)
+    if sub.plan in billed:
+        return SubscriptionShare(
+            sub.plan, plan.provider, sub.seats, monthly, sub.attribution, 0.0, REPLACED_BY_THE_BILL
+        )
+    usd = {"full": monthly, "none": 0.0}.get(sub.attribution, monthly * part.hours() / HOURS_PER_MONTH)
+    return SubscriptionShare(sub.plan, plan.provider, sub.seats, monthly, sub.attribution, usd)
 
 
 def needs_list_price(row: UsageRow, book: PriceBook, config: Config) -> bool:

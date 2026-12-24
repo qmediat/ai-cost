@@ -33,6 +33,7 @@ from ..models import (
     UsageRow,
     Window,
 )
+from ..timeutil import midnight
 from .github import run_gh
 
 SOURCE_NAME = "github-bill"
@@ -202,11 +203,6 @@ def _call(account: BillAccount, year: int, month: int) -> str | BillError:
 
 
 # ---- days of the window -------------------------------------------------------------------------------------------
-
-
-def midnight(day: date) -> datetime:
-    """The start of a UTC day."""
-    return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
 
 
 def touched_days(window: Window, today: date) -> list[date]:

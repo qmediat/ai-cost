@@ -11,7 +11,7 @@ import os
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import Path
 
@@ -25,10 +25,13 @@ from .collectors.github_bill import BillProbe
 from .collectors.grok_build import SOURCE_NAME as GROK_SOURCE
 from .collectors.grok_build import usage_files
 from .collectors.usage_log import Unread, leads_nowhere
-from .config import Budgets, Config, Instance, Paths, PriceBook
-from .models import Billing, ProviderDays, Skipped, UsageRow, client_outside
+from .config import Budgets, Config, Instance, Paths, PriceBook, Subscription
+from .groups import plans_in
+from .models import Billing, ProviderDays, Skipped, UsageRow, Window, client_outside
+from .timeutil import now
 
 SETUP_GUIDE = "https://github.com/qmediat/ai-cost/blob/main/docs/SETUP.md"
+DOCTOR_HOURS = 24.0  # the rows doctor reads, and the plans it holds them against
 _USAGE_LOG_GUIDE = f"{SETUP_GUIDE}#4-count-your-own-apps-and-mcp-servers"
 _RULES = ("api", "subscription")  # the billing rules that decide a row; "" (mixed) leaves it to the files
 
@@ -528,7 +531,7 @@ def _placed_sources(rows: Sequence[UsageRow]) -> set[str]:
 
 def plan_checks(config: Config, book: PriceBook, uses: Sequence[ProviderUse]) -> list[Check]:
     """Each declared plan, and every provider whose rows are on a plan that no declared plan pays for."""
-    checks = [_plan_check(sub.plan, sub.seats, book) for sub in config.subscriptions]
+    checks = [_plan_check(sub, book) for sub in config.subscriptions]
     if not config.subscriptions:
         checks.append(
             Check(
@@ -539,7 +542,10 @@ def plan_checks(config: Config, book: PriceBook, uses: Sequence[ProviderUse]) ->
         )
     on_plan = {name for name, rule in config.billing_rules.items() if rule == "subscription"}
     on_plan |= {use.provider for use in uses if use.on_plan}
-    for provider in sorted(name for name in on_plan if not paid_for(name, config, book)):
+    moment = now()
+    read = Window(moment - timedelta(hours=DOCTOR_HOURS), moment)  # what the rows of ``uses`` were read from
+    in_force = plans_in(config, read)
+    for provider in sorted(name for name in on_plan if not paid_for(name, in_force, book)):
         checks.append(
             Check(
                 Mark.PROBLEM,
@@ -562,12 +568,14 @@ def budget_check(budgets: Budgets) -> Check:
     return Check(Mark.INFO, f"budgets for monitor: {', '.join(limits)} — ai-cost monitor exits 3 above one")
 
 
-def _plan_check(plan: str, seats: int, book: PriceBook) -> Check:
-    if plan in book.plans:
-        return Check(Mark.OK, f"subscription {plan} ×{seats}")
+def _plan_check(sub: Subscription, book: PriceBook) -> Check:
+    days = " ".join(f"{end} {day}" for end, day in (("from", sub.start), ("until", sub.until)) if day)
+    named = f"subscription {sub.plan} ×{sub.seats}" + (f" ({days})" if days else "")
+    if sub.plan in book.plans:
+        return Check(Mark.OK, named)
     return Check(
         Mark.PROBLEM,
-        f"subscription {plan} ×{seats} — unknown plan: a name from ai-cost prices show, or the plan in prices.json",
+        f"{named} — unknown plan: a name from ai-cost prices show, or the plan in prices.json",
     )
 
 

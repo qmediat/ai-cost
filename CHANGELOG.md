@@ -5,6 +5,62 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [2.14.0] - 2026-12-24
+
+### Added
+
+- `claude-opus-5-6` ($4 / $20 per 1M input / output tokens; cache writes $5 for 5 minutes, $8 for 1 hour; cache hits
+  $0.20) and `claude-sonnet-5-6` ($2 / $10; $2.50, $4; $0.10) are priced
+  (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-23). Until now their rows were unpriced
+  ("no price for anthropic/claude-opus-5-6").
+- `gemini-helium` (Gemini 4 family) is priced: $1.50 / $7.50 per 1M input / output tokens, cached input $0.075, flat
+  (https://aistudio.google.com/docs/pricing, Standard, read 2026-12-23).
+- Two plans are in the price list: `chatgpt-pro-100` (ChatGPT's Pro 100 tier, 100 USD a month) and
+  `chatgpt-business-premium` (the ChatGPT Business Premium seat, 125 USD a month per seat, 100 USD billed annually;
+  https://help.openai.com/en/articles/8792828, read 2026-12-21). `claude-max-20x` says that claude.com/pricing now
+  names it Ultra (10x Pro usage a week), at the same 200 USD.
+
+- `report --session <id> --since session-start [--until <instant>]` starts the window where the session span
+  does, a minute before its first turn, read from its transcripts before any other source is collected, so a session cut at an instant no longer needs a
+  start of its own; an open start sent as an early date made every source read its whole history. Without one
+  `--session` (none, `latest` or `all`), and for a session whose transcripts carry no timestamp, it is refused with
+  exit 2. Every other form of `--since`, `--hours` and `--until` is unchanged.
+- `subscriptions[]` entries take `from` and `until` (`YYYY-MM-DD`, UTC days, both inclusive, absent = open): a plan is
+  charged only for the part of the window inside its days, and one whose days miss the window is not listed. When you
+  change a plan, close the old entry with `until` and add the new one with `from`: until now the new fee was charged in
+  reports of the past too. `doctor` shows the days, and "no subscription covers" counts only the plans paid for on a
+  day of the 24 hours it reads. An entry without dates is charged as before.
+
+### Changed
+
+- From 2027-01-12 every Gemini 4 row — `gemini-4-neon` ($3.75 per 1M written input tokens), `gemini-4-carbon` and
+  `gemini-4-argon` ($5.00), `gemini-4-hydrogen` and `gemini-helium` ($1.875) — prices a cache write at 1.25x the base
+  input rate: Google bills cache writes on all Gemini 4 models at that rate from that day, and implicit caching writes
+  the context of every request of at least 4,096 input tokens by default (https://aistudio.google.com/docs/caching,
+  read 2026-12-23). A usage row whose input (cached included) reaches 4,096 tokens has its uncached input priced at
+  the write rate; a smaller one stays at the input rate. A row is one model call where its source records calls. The
+  API reports no count of written tokens, so within such a row every uncached token is counted as written: an upper
+  bound — the part of a request Google does not write is billed at 1.0x, and a row of several calls is priced as one
+  request. The rows' input, cached input and output rates stay the page's, so `prices check` goes on confirming them;
+  usage up to 2027-01-11 keeps today's prices; Gemini 3 and earlier are unchanged (docs/LIMITS.md).
+- A token-tier price row (or its dated block) takes `written_input` and `written_min_input` together: the rate of a
+  cache write and the smallest request the vendor writes (docs/CONFIGURATION.md). One without the other is refused.
+- `prices check` no longer lists `gemini-4-caching-pricing-changes` (a link anchor on Google's page), `grok-4` (no
+  model id: xAI lists only `grok-4.x` ids, and its page writes `grok-4.20` with a line-break tag inside it),
+  `qwen4-max` (no published price yet) and `qwen4-open-source` (a heading anchor on Alibaba's page) as new models: they
+  are under their provider's `no_row`, each with its reason in the provider's `notes`.
+
+### Fixed
+
+- The price book records the check of every vendor page of 2026-12-24 (`checked_at`): `doctor` no longer says on the
+  first day that the prices are 23 days old, a warning no command could clear.
+
+- `prices check` confirms `gemini-3.1-pro-preview` again. A cell of an HTML table in a markdown twin lost its text from
+  a `<=` up to the next `>` (`$2.00, prompts <= 200k tokens $4.00, prompts > 200k` read as `$2.00, prompts 200k`), so
+  the long-context rates were missing and the check said `!!`; such a cell is read as written now. An amount billed per
+  hour (`$4.50 / 1,000,000 tokens per hour`, a storage price) is no longer read as one of a model's rates. No other
+  model's result changed on any vendor's page (every vendor measured before and after on the pages read 2026-12-24).
+
 ## [2.13.3] - 2026-12-13
 
 ### Added

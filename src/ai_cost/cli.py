@@ -91,7 +91,10 @@ def emit_err(text: str) -> None:
 
 
 def _add_window(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--since", help="window start (ISO-8601, date or epoch)")
+    parser.add_argument(
+        "--since",
+        help="window start (ISO-8601, date or epoch); 'session-start': the --session's span start, a minute before its first turn (report)",
+    )
     parser.add_argument("--until", help="window end (default now)")
     parser.add_argument(
         "--hours",

@@ -15,7 +15,7 @@ import os
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, fields, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -28,7 +28,7 @@ from .ops import ReportRequest, bill_unreadable, build_report
 from .output import Emit, ensure_dir
 from .remainder import NOT_CLOSED
 from .render import plain, render_json, render_markdown
-from .timeutil import iso, now
+from .timeutil import iso, midnight, now
 
 HEAD_LINES = 500  # transcript lines read to find the working directory: every entry carries ``cwd``
 
@@ -86,7 +86,7 @@ class _Built:
 
 def day_window(day: date) -> Window:
     """The UTC day, half-open: ``[00:00, 24:00)``."""
-    start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+    start = midnight(day)
     return Window(start, start + timedelta(days=1))
 
 

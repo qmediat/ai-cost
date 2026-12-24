@@ -548,6 +548,10 @@ class TokenTierPrice:
     valid_until: date | None = None
     next: TokenTierPrice | None = None  # the announced price after this one
     next_from: date | None = None  # when it applies (default: the day after valid_until)
+    # a cache write's rate: a usage row's uncached input is billed at it once the row's input (cached included)
+    # reaches written_min_input, the smallest request the vendor writes; 0 = the input rate always
+    written_input: float = 0.0
+    written_min_input: int = 0
 
 
 @dataclass(frozen=True)

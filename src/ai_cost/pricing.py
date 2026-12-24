@@ -108,6 +108,17 @@ def _tier(price: TokenTierPrice, tokens: Tokens) -> TokenTierPrice:
     return price.long if past else price
 
 
+def uncached_rate(price: TokenTierPrice, tokens: Tokens) -> float:
+    """The rate of a row's uncached input: the cache write's once the row's input reaches the smallest written request.
+
+    A usage row is one model call where its source records calls; a row of several calls is priced as one request, so
+    within a row the write stays an upper bound (the vendor reports no count of written tokens).
+    """
+    if price.written_input and prompt_length(tokens) >= price.written_min_input:
+        return price.written_input
+    return price.input
+
+
 def rates_for(row: UsageRow, entry: TokenTierPrice) -> TokenTierPrice:
     """The rates a token-tier row is billed at: the price of its day, at the tier its prompt length selects."""
     return _tier(current_price(entry, row.at), row.tokens)
@@ -204,12 +215,14 @@ def price_token_tiers(row: UsageRow, entry: PriceEntry, book: PriceBook, config:
     if row.provider == Provider.GOOGLE:
         uncached = max(0, tokens.prompt - tokens.cached)
         usd = (
-            uncached * price.input + tokens.cached * price.cached_input + tokens.output * price.output
+            uncached * uncached_rate(price, tokens)
+            + tokens.cached * price.cached_input
+            + tokens.output * price.output
         ) / MILLION
         return Money(usd)
     uncached = max(0, tokens.input - tokens.cached_input)
     usd = (
-        uncached * price.input
+        uncached * uncached_rate(price, tokens)
         + tokens.cached_input * price.cached_input
         + tokens.cache_read * price.cache_read
         + tokens.cache_write_5m * price.cache_write_5m

@@ -39,6 +39,7 @@ from .groups import (
     Report,
     api_group,
     needs_list_price,
+    plans_in,
     real_group,
     vendor_group,
 )
@@ -104,6 +105,7 @@ FILTERED = (
     "left out"
 )
 FILTERED_ACCOUNT = "a report filtered by labels holds part of the account"
+SESSION_START = "session-start"  # the --since value that opens the window at the --session's span start
 
 
 def reads_clis(paths: Paths) -> bool:
@@ -139,6 +141,9 @@ class ReportRequest:
 def resolve_window(request: ReportRequest, span: Window | None, default_hours: float) -> Window:
     """``--since/--until`` win; else the session span; else the last N hours.
 
+    ``--since session-start`` opens where the session span does, a minute before its first turn, read from its
+    transcripts before any other source runs.
+
     The span runs from a minute before the first turn to five minutes after the last. One session reads on for a
     day (``COLLECT_TAIL``, never past now): a round it launched may settle, and a ledger charge land, after its last
     turn, and only the rows stamped with it are kept.
@@ -149,7 +154,7 @@ def resolve_window(request: ReportRequest, span: Window | None, default_hours: f
         _window_hours(request.hours, default_hours)  # validated whenever given, even where a span wins
     if request.since or request.until:
         end = parse_cli_ts(request.until, "--until") or now()
-        start = parse_cli_ts(request.since, "--since") or _hours_before(end, request.hours, default_hours)
+        start = _window_start(request, span, end, default_hours)
         if (
             start >= end
         ):  # an inverted or empty window would filter every source away and report 0 rows with exit 0
@@ -165,6 +170,24 @@ def resolve_window(request: ReportRequest, span: Window | None, default_hours: f
         return Window(padded.start - minutes(1), end)
     end = now()
     return Window(_hours_before(end, request.hours, default_hours), end)
+
+
+def _window_start(
+    request: ReportRequest, span: Window | None, end: datetime, default_hours: float
+) -> datetime:
+    """``--since``: an instant, the session span's start (``session-start``), or ``--hours`` before ``end``.
+
+    The span's start is a minute before the first turn, where a session report reads from.
+    A session whose transcripts carry no timestamp has no first turn: a ``UsageError``, never the default hours.
+    """
+    if request.since != SESSION_START:
+        return parse_cli_ts(request.since, "--since") or _hours_before(end, request.hours, default_hours)
+    if span is None:
+        raise UsageError(
+            f"--since {SESSION_START}: no transcript of --session {request.session} carries a timestamp, so it has "
+            "no first turn — give --since <instant>"
+        )
+    return _with_room(span, f"--since {SESSION_START}: the session's timestamps").start - minutes(1)
 
 
 def _with_room(window: Window, what: str) -> Window:
@@ -518,7 +541,7 @@ def _gather_github(
     """The live GitHub counts of ``--github``, and a warning when nothing says how they are paid."""
     live = collect_github(list(request.github), gathered.window)
     gathered.rows += live.rows
-    if live.rows and not paid_for("github", config, book):
+    if live.rows and not paid_for("github", plans_in(config, gathered.window), book):
         gathered.warnings.append(
             "live GitHub rows are counts: a Copilot review has no price and Actions minutes of a plan cost nothing "
             f"here — {BILL_HINT}"
@@ -1073,7 +1096,7 @@ def build_report(
     _skip_unpriced(request, paths, config, book, gathered)
     _say_selection(gathered)
     _say_filter(gathered, request.where)
-    gathered.warnings += config_warnings(paths, config, book)
+    gathered.warnings += config_warnings(paths, plans_in(config, gathered.window), book)
     items = _vendor_items(request, gathered, config)
     window, rows = gathered.window, gathered.rows
     # a session is not a period, a label filter not the installation: neither carries a plan share
@@ -1122,7 +1145,8 @@ def _checked(request: ReportRequest, rules: Sequence[Rule], paths: Paths) -> Non
 
     ``--by`` with ``--attribute`` would build one group twice; ``--where`` selects usage rows, so it reads no live
     GitHub count (``--github``) and quotes no hand-sized scope (``--items``) — neither belongs to a selection; and
-    ``--github`` reads the machine user's GitHub account over the network: never on an instance.
+    ``--github`` reads the machine user's GitHub account over the network: never on an instance; ``--since
+    session-start`` names the first turn of one session, so it needs one.
     """
     if paths.instance is not None:
         _instance_checked(request, paths.instance)
@@ -1132,6 +1156,11 @@ def _checked(request: ReportRequest, rules: Sequence[Rule], paths: Paths) -> Non
         checked_label("--by", request.by)
     if request.by and rules:
         raise UsageError("--by and --attribute both build the attribution group: give one")
+    if request.since == SESSION_START and not is_identity(request.session):
+        raise UsageError(
+            f"--since {SESSION_START} needs one --session (an id, a prefix or a transcript path): only one session "
+            "has a first turn"
+        )
     for flag, given in (("--github", request.github), ("--items", request.items)):
         if request.where and given:
             raise UsageError(
@@ -1149,7 +1178,7 @@ def _instance_checked(request: ReportRequest, instance: Instance) -> None:
         raise UsageError(
             f"--github reads this machine's GitHub account: not on an instance ({ACCOUNTS_UNREAD})"
         )
-    zoned(request.since, "--since")
+    zoned(None if request.since == SESSION_START else request.since, "--since")
     zoned(request.until, "--until")
 
 

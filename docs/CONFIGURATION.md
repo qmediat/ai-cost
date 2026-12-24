@@ -33,7 +33,7 @@ replaces the shipped list whole, so there is no shipped item a `null` could stan
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `subscriptions[]` | `[{plan, seats, covers[], attribution}]` | `[]` | the plans you pay. `plan` is a name from `ai-cost prices show` (`claude-max-20x`, `chatgpt-plus`, `copilot-pro`, `github-team`, …); `seats` multiplies per-seat plans only; `covers` the providers it pays for; `attribution` `time` \| `full` \| `none` |
+| `subscriptions[]` | `[{plan, seats, covers[], attribution, from, until}]` | `[]` | the plans you pay. `plan` is a name from `ai-cost prices show` (`claude-max-20x`, `chatgpt-plus`, `copilot-pro`, `github-team`, …); `seats` multiplies per-seat plans only; `covers` the providers it pays for; `attribution` `time` \| `full` \| `none`; `from` and `until` (`YYYY-MM-DD`, UTC days, both inclusive, absent = open) the days you pay it: a window is charged only for its part inside them (`full`: the whole fee when any part is), and a plan whose days miss the window is not listed. When you change a plan, close the old entry with `until` and add the new one with `from`: the past keeps its fee |
 | `providers.<name>.billing` | `api` \| `subscription` \| `mixed` | `anthropic` mixed, `openai` mixed, `google` api, `xai` api, `deepseek` api | the rule for rows of that provider without billing evidence of their own; `mixed` = no single rule (the files decide, else unknown). Any provider id the pricebook lists (or one you add to `prices.json`) may have a rule: a plugin's xai or deepseek rows follow it as the built-in sources follow `anthropic.billing`, `openai.billing` and `google.billing` (Gemini CLI sessions) |
 | `providers.anthropic.cache_ttl_default` | `5m` \| `1h` | `1h` | the tier of a legacy unsplit cache write |
 | `providers.openai.default_model` | string | `""` | the model of a Codex rollout that does not name its own (empty = such rows are `unknown`) |
@@ -72,6 +72,11 @@ window on the old row and open it on the new one in your file, e.g. under `provi
 `"gemini-3.1-pro-preview": {"aliases": [{"id": "gemini-pro-latest", "from": "2026-10-16", "until": "2026-12-31"}]}`
 and `"gemini-4-argon": {"aliases": [{"id": "gemini-pro-latest", "from": "2027-01-01"}]}` (a list replaces the
 shipped list whole). Windows of one alias that overlap in two rows, or an alias equal to a row id, are refused.
+A token-tier row (or one of its `next` blocks) may carry a cache write's price: `written_input` (USD per 1M) and
+`written_min_input` (input tokens, cached included), always together. A usage row whose input reaches
+`written_min_input` has its uncached input billed at `written_input`, a smaller one at `input`; a row is one request
+here, so the write is an upper bound within a row of several calls (the shipped Gemini 4 rows from 2027-01-12: 1.25x
+from 4,096 tokens, [LIMITS.md](LIMITS.md)). `prices check` compares the page's rates only, never `written_input`.
 `auto_check_days: 0` turns the price-drift check off.
 
 Where the numbers come from and what they leave out: [`references/pricing-sources.md`](../references/pricing-sources.md)
